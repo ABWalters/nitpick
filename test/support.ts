@@ -6,6 +6,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { after } from "node:test";
 import type { Config } from "../node/config.js";
 
 const CLI = fileURLToPath(new URL("../node/cli.js", import.meta.url));
@@ -19,6 +20,14 @@ export interface Sandbox {
   htmlFile: string;
 }
 
+// Every sandbox made by this test file. A command can start a background server in one of them,
+// so the file stops them all when it ends.
+const sandboxEnvs: Record<string, string>[] = [];
+
+after(async () => {
+  for (const env of sandboxEnvs) await cli(["stop"], env);
+});
+
 export async function sandbox(): Promise<Sandbox> {
   const base = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir();
   const dir = await mkdtemp(join(base, "nitpick-test-"));
@@ -26,9 +35,17 @@ export async function sandbox(): Promise<Sandbox> {
   const socketPath = join(dir, "agent.sock");
   const htmlFile = join(dir, "board.html");
   await writeFile(htmlFile, PAGE);
+  // Port 0 keeps a background server off the default port. The setup file is absent here.
+  const env = {
+    NITPICK_STATE_DIR: stateDir,
+    NITPICK_SOCKET: socketPath,
+    NITPICK_PORT: "0",
+    NITPICK_CONFIG: join(dir, "config.json"),
+  };
+  sandboxEnvs.push(env);
   return {
     config: { port: 0, publicUrl: undefined, stateDir, socketPath },
-    env: { NITPICK_STATE_DIR: stateDir, NITPICK_SOCKET: socketPath },
+    env,
     htmlFile,
   };
 }

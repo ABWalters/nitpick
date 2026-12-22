@@ -11,6 +11,16 @@ Status: step 3 of the build, drawing. Element and text comments, drawings, quest
 resolve and Copy work on desktop and phone. Starting a turn in an idle session and hooks come
 later.
 
+## Install
+
+```sh
+pnpm add -g @abwalters/nitpick
+pnpm approve -g      # links the nitpick agent skill into your agents' skill folders
+```
+
+Needs pnpm 12.24 or newer and Node 24 or newer. The package is on GitHub Packages, so pnpm needs a
+token for the `@abwalters` scope in `~/.npmrc`.
+
 ## Requirements
 
 - Node 24 or newer, and pnpm.
@@ -27,18 +37,36 @@ pnpm check        # typecheck (including the core folder rules), build and tests
 
 ## Run
 
+There is no server to start. The first command that needs it starts the server in the background.
+Its log is `server.log` in the state folder. `nitpick stop` stops it. A server from an older version
+is stopped and replaced the next time a command runs. `nitpick serve` runs the server in the
+foreground instead, for example under systemd (see `examples/nitpick.service`).
+
+From a checkout, run `pnpm run build` first, then `node dist/node/cli.js open board.html` in place of
+`nitpick`.
+
+## Other devices
+
+To open the links on a phone, for example over Tailscale, run this once:
+
 ```sh
-pnpm run build
-node dist/node/cli.js serve          # foreground; or see examples/nitpick.service
-node dist/node/cli.js open board.html
+nitpick setup
 ```
 
-Once installed as the `nitpick` command, use `nitpick` in place of `node dist/node/cli.js`.
+It asks for the address that other devices use and for the port, then saves them in
+`~/.config/nitpick/config.json`. With Tailscale, it can offer the name of this computer and can set
+up `tailscale serve`. It shows the exact command first and runs it only after you say yes. The
+settings take effect when the server starts. Run `nitpick stop` if it is running. Without a
+terminal, pass `--url <https://...>`, `--clear-url` or `--port <number>` instead.
+
+The environment variables in [Settings](#settings) still override the saved values.
 
 ## Commands
 
 | Command                                                               | Purpose                                                                                                  |
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `nitpick setup`                                                       | Save the address for other devices and the port. Asks, or takes `--url`, `--clear-url`, `--port`.        |
+| `nitpick stop`                                                        | Stop the background server.                                                                              |
 | `nitpick serve`                                                       | Run the page server in the foreground.                                                                   |
 | `nitpick open <file.html> [files]`                                    | Publish a page as a new session. Prints the link and the next command.                                   |
 | `nitpick publish <id> <file.html> [files]`                            | Publish a new version of a session. The link stays the same.                                             |
@@ -221,12 +249,16 @@ that tarball and publishes it to GitHub Packages with `GITHUB_TOKEN`. A re-run i
 
 ## Settings
 
-| Variable             | Default                               | Meaning                                                                                                  |
-| -------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `NITPICK_PORT`       | `8787`                                | Loopback port of the page server. `0` picks a free port.                                                 |
-| `NITPICK_PUBLIC_URL` | `http://127.0.0.1:<port>`             | Origin that browsers use. Set it when a reverse proxy serves the pages over HTTPS. Origin only, no path. |
-| `NITPICK_STATE_DIR`  | `$XDG_STATE_HOME/nitpick`             | Sessions and page revisions.                                                                             |
-| `NITPICK_SOCKET`     | `$XDG_RUNTIME_DIR/nitpick/agent.sock` | Private socket used by the commands.                                                                     |
+Each setting comes from an environment variable, then from the setup file that `nitpick setup`
+writes, then from its default.
+
+| Variable             | Default                                | Meaning                                                                                                  |
+| -------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `NITPICK_PORT`       | `8787`                                 | Loopback port of the page server. `0` picks a free port.                                                 |
+| `NITPICK_PUBLIC_URL` | `http://127.0.0.1:<port>`              | Origin that browsers use. Set it when a reverse proxy serves the pages over HTTPS. Origin only, no path. |
+| `NITPICK_CONFIG`     | `$XDG_CONFIG_HOME/nitpick/config.json` | The setup file, with `publicUrl` and `port`.                                                             |
+| `NITPICK_STATE_DIR`  | `$XDG_STATE_HOME/nitpick`              | Sessions, page revisions and `server.log`.                                                               |
+| `NITPICK_SOCKET`     | `$XDG_RUNTIME_DIR/nitpick/agent.sock`  | Private socket used by the commands.                                                                     |
 
 ## Reverse proxy
 

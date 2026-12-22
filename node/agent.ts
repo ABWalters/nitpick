@@ -8,6 +8,7 @@ import { pendingRounds } from "../core/session.js";
 import { ServiceError } from "./errors.js";
 import { MAX_SOCKET_LINE_BYTES } from "./limits.js";
 import { decodeFiles } from "./publish.js";
+import { VERSION } from "./version.js";
 import {
   type Context,
   ackRounds,
@@ -140,6 +141,12 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
       }
       case "pending":
         return reply(socket, { ok: true, sessions: listPending(ctx) });
+      case "status":
+        return reply(socket, { ok: true, version: VERSION, origin: ctx.origin });
+      case "stop":
+        // Stops after the answer is written, so the answer is not cut off by the shutdown.
+        socket.end(`${JSON.stringify({ ok: true, version: VERSION })}\n`, () => ctx.stop());
+        return;
       default:
         throw new ServiceError(400, `unknown command ${JSON.stringify(request.cmd)}`);
     }

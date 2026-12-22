@@ -18,6 +18,7 @@ export interface Context {
   store: Store;
   hub: Hub;
   origin: string; // public origin, with no path
+  stop: () => void; // asks the server to shut down, for `nitpick stop`
 }
 
 export interface Published {

@@ -18,7 +18,14 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
-export async function startServer(config: Config): Promise<RunningServer> {
+export interface ServerOptions {
+  onStop?: () => void; // called when `nitpick stop` asks the server to shut down
+}
+
+export async function startServer(
+  config: Config,
+  options: ServerOptions = {},
+): Promise<RunningServer> {
   const warn = (message: string) => console.error(`nitpick: ${message}`);
   const store = await Store.open(config.stateDir, warn);
   const script = await readFile(new URL("../browser/nitpick.js", import.meta.url), "utf8");
@@ -27,7 +34,8 @@ export async function startServer(config: Config): Promise<RunningServer> {
   const port = (http.address() as AddressInfo).port;
 
   const origin = config.publicUrl ?? `http://127.0.0.1:${port}`;
-  const ctx: Context = { store, hub: new Hub(), origin };
+  const stop = options.onStop ?? (() => {});
+  const ctx: Context = { store, hub: new Hub(), origin, stop };
   http.on("request", createHandler(ctx, allowedHosts(origin), script));
 
   let agent: AgentSocket;
@@ -50,9 +58,19 @@ export async function startServer(config: Config): Promise<RunningServer> {
 
 function listenLoopback(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
+    const failed = (err: NodeJS.ErrnoException) => {
+      reject(
+        err.code === "EADDRINUSE"
+          ? new Error(
+              `port ${port} is already in use by another program or another nitpick server. ` +
+                "Pick another port with: nitpick setup --port <number>",
+            )
+          : err,
+      );
+    };
+    server.once("error", failed);
     server.listen(port, "127.0.0.1", () => {
-      server.off("error", reject);
+      server.off("error", failed);
       resolve();
     });
   });

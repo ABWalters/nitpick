@@ -140,10 +140,3 @@ test("refuses foreign hosts and origins, non-JSON writes and oversized bodies", 
     await server.close();
   }
 });
-
-test("commands say how to start the server when it is not running", async () => {
-  const box = await sandbox();
-  const run = await cli(["pending"], box.env);
-  assert.equal(run.code, 1);
-  assert.match(run.stderr, /nitpick serve/);
-});
