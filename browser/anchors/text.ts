@@ -1,9 +1,10 @@
 // Text anchors: a quote with a little context on each side. Ported from the `annotations` package
 // the same owner maintains. A quote must match exactly and only once.
 import type { Anchor } from "../../core/types.js";
+import { contextOf } from "./context.js";
 
 type TextAnchor = Extract<Anchor, { type: "text" }>;
-export type Quote = Pick<TextAnchor, "exact" | "prefix" | "suffix">;
+export type Quote = Pick<TextAnchor, "exact" | "prefix" | "suffix" | "context">;
 
 export type TextResolution =
   | { status: "available"; range: Range }
@@ -96,10 +97,12 @@ export function captureText(range: Range, root: Element): Quote | string {
   if (start === undefined || !text.slice(start, end).trim())
     return "Select some text on the page first.";
   if (end - start > MAX_QUOTE) return "Select less text: at most 10,000 characters.";
+  const context = contextOf(range.startContainer, root);
   return {
     exact: text.slice(start, end),
     prefix: text.slice(Math.max(0, start - CONTEXT), start),
     suffix: text.slice(end, end + CONTEXT),
+    ...(context === undefined ? {} : { context }),
   };
 }
 

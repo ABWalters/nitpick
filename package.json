@@ -20,6 +20,7 @@
     "checkFormat": "oxfmt --check ."
   },
   "dependencies": {
+    "modern-screenshot": "^4.7.0",
     "solid-js": "1.9.18",
     "zod": "^4.6.7"
   },

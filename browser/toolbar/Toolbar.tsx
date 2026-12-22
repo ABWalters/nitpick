@@ -2,6 +2,7 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { Anchor, Kind } from "../../core/types.js";
 import type { DraftView, Nitpick, Snapshot, ThreadView } from "../connect.js";
+import type { Drawing, DrawingView } from "../draw/session.js";
 import { TOOLBAR_CSS } from "./style.js";
 
 interface Props {
@@ -20,6 +21,7 @@ export function Toolbar(props: Props) {
   const [notice, setNotice] = createSignal("");
   const [replies, setReplies] = createSignal<Record<string, string>>({});
   const [copied, setCopied] = createSignal<string | null>(null);
+  const [drawing, setDrawing] = createSignal<Drawing | null>(null);
 
   const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
   const attentionCount = () =>
@@ -34,6 +36,25 @@ export function Toolbar(props: Props) {
       if (message(err) !== "Picking was cancelled.") setNotice(message(err));
       else setNotice("");
     }
+  }
+
+  // Opens the drawing layer. The comment is attached when the reviewer finishes the drawing.
+  function draw(): void {
+    const handle = fb.draw();
+    setDrawing(handle);
+    setNotice("Draw on the page with a mouse, pen or finger. Press Done when you are finished.");
+    handle.done.then(
+      (drawn) => {
+        setDrawing(null);
+        setAnchor(drawn);
+        setNotice("Drawing attached. Choose a kind and write a comment.");
+      },
+      (err: unknown) => {
+        setDrawing(null);
+        if (message(err) !== "Drawing was cancelled.") setNotice(message(err));
+        else setNotice("");
+      },
+    );
   }
 
   function useSelection(): void {
@@ -95,161 +116,181 @@ export function Toolbar(props: Props) {
   const base = () => location.pathname.replace(/v\/\d+\/$/, "");
   const versionUrl = (n: number) => `${base()}v/${n}/`;
 
+  function Main() {
+    return (
+      <>
+        <Show when={!snap().picking} fallback={<PickBar onCancel={() => fb.cancelPick()} />}>
+          <Show
+            when={open()}
+            fallback={
+              <button class="pill" type="button" onClick={() => setOpen(true)}>
+                Feedback{" "}
+                <Show when={attentionCount() > 0}>
+                  <span class="badge">{attentionCount()}</span>
+                </Show>
+              </button>
+            }
+          >
+            <div class="panel" role="region" aria-label="Feedback for the agent">
+              <div class="bar">
+                <h2>Feedback</h2>
+                <span class="muted">{snap().page.online ? "Connected" : "Server unreachable"}</span>
+                <button type="button" onClick={() => setOpen(false)} aria-label="Collapse">
+                  Hide
+                </button>
+              </div>
+
+              <Show when={snap().page.newer}>
+                <div class="notice">
+                  Version {snap().page.latest} is ready.{" "}
+                  <a href={base()}>Open version {snap().page.latest}</a>. Your unsent comments stay
+                  here.
+                </div>
+              </Show>
+
+              <section>
+                <h3>Comment</h3>
+                <div class="row">
+                  <button type="button" onClick={() => void pick()}>
+                    Pick an element
+                  </button>
+                  <button type="button" onClick={draw}>
+                    Draw
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={useSelection}
+                  >
+                    Use selected text
+                  </button>
+                  <button type="button" onClick={() => setAnchor({ type: "page" })}>
+                    Whole page
+                  </button>
+                </div>
+                <div class="muted">Target: {describe(anchor())}</div>
+                <select
+                  aria-label="Kind of comment"
+                  value={kind()}
+                  onChange={(e) => setKind(e.currentTarget.value as Kind)}
+                >
+                  <option value="change">Change this</option>
+                  <option value="question">Question</option>
+                  <option value="note">Note</option>
+                </select>
+                <textarea
+                  aria-label="Comment"
+                  placeholder="Write a comment for the agent"
+                  value={body()}
+                  onInput={(e) => setBody(e.currentTarget.value)}
+                />
+                <div class="row">
+                  <button class="primary" type="button" onClick={addComment}>
+                    Add comment
+                  </button>
+                </div>
+              </section>
+
+              <Show when={snap().drafts.length > 0}>
+                <section>
+                  <h3>Not sent yet</h3>
+                  <For each={snap().drafts}>{(draft) => <DraftLine draft={draft} fb={fb} />}</For>
+                </section>
+              </Show>
+
+              <section>
+                <h3>Threads</h3>
+                <Show
+                  when={snap().threads.length > 0}
+                  fallback={<div class="muted">No comments yet.</div>}
+                >
+                  <For each={snap().threads}>
+                    {(thread) => (
+                      <ThreadCard
+                        thread={thread}
+                        fb={fb}
+                        reply={replies()[thread.id] ?? ""}
+                        onReply={(value) => setReply(thread.id, value)}
+                        onSend={() => reply(thread.id)}
+                        versionUrl={versionUrl}
+                      />
+                    )}
+                  </For>
+                </Show>
+              </section>
+
+              <Show when={snap().asks.length > 0}>
+                <section>
+                  <h3>Questions on this page</h3>
+                  <For each={snap().asks}>
+                    {(ask) => (
+                      <div class="muted">
+                        {ask.prompt}:{" "}
+                        {ask.answered ? ask.chosen.join(", ") || "answered" : "not answered"}
+                        {ask.unsent ? " (not sent yet)" : ""}
+                      </div>
+                    )}
+                  </For>
+                </section>
+              </Show>
+
+              <section>
+                <div class="row">
+                  <button
+                    class="primary"
+                    type="button"
+                    disabled={snap().send.state === "sending"}
+                    onClick={() => void send()}
+                  >
+                    Send{snap().unsent > 0 ? ` (${snap().unsent})` : ""}
+                  </button>
+                  <button type="button" onClick={() => void copy()}>
+                    Copy
+                  </button>
+                  <Show when={snap().send.state === "failed"}>
+                    <button type="button" onClick={() => fb.unsend()}>
+                      Keep as unsent
+                    </button>
+                  </Show>
+                </div>
+                <Show when={snap().send.state === "failed"}>
+                  <div class="problem">{snap().send.error}</div>
+                </Show>
+                <Show when={snap().rounds.sent > 0}>
+                  <div class="muted">
+                    Round {snap().rounds.sent}:{" "}
+                    {snap().rounds.read >= snap().rounds.sent
+                      ? "read by the agent"
+                      : "not read yet"}
+                  </div>
+                </Show>
+                <Show when={notice()}>
+                  <div class="notice" role="status">
+                    {notice()}
+                  </div>
+                </Show>
+                <Show when={copied() !== null}>
+                  <textarea
+                    class="copy"
+                    readOnly
+                    aria-label="Text to copy"
+                    value={copied() ?? ""}
+                  />
+                </Show>
+              </section>
+            </div>
+          </Show>
+        </Show>
+      </>
+    );
+  }
+
   return (
     <>
       <style>{TOOLBAR_CSS}</style>
-      <Show when={!snap().picking} fallback={<PickBar onCancel={() => fb.cancelPick()} />}>
-        <Show
-          when={open()}
-          fallback={
-            <button class="pill" type="button" onClick={() => setOpen(true)}>
-              Feedback{" "}
-              <Show when={attentionCount() > 0}>
-                <span class="badge">{attentionCount()}</span>
-              </Show>
-            </button>
-          }
-        >
-          <div class="panel" role="region" aria-label="Feedback for the agent">
-            <div class="bar">
-              <h2>Feedback</h2>
-              <span class="muted">{snap().page.online ? "Connected" : "Server unreachable"}</span>
-              <button type="button" onClick={() => setOpen(false)} aria-label="Collapse">
-                Hide
-              </button>
-            </div>
-
-            <Show when={snap().page.newer}>
-              <div class="notice">
-                Version {snap().page.latest} is ready.{" "}
-                <a href={base()}>Open version {snap().page.latest}</a>. Your unsent comments stay
-                here.
-              </div>
-            </Show>
-
-            <section>
-              <h3>Comment</h3>
-              <div class="row">
-                <button type="button" onClick={() => void pick()}>
-                  Pick an element
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={useSelection}
-                >
-                  Use selected text
-                </button>
-                <button type="button" onClick={() => setAnchor({ type: "page" })}>
-                  Whole page
-                </button>
-              </div>
-              <div class="muted">Target: {describe(anchor())}</div>
-              <select
-                aria-label="Kind of comment"
-                value={kind()}
-                onChange={(e) => setKind(e.currentTarget.value as Kind)}
-              >
-                <option value="change">Change this</option>
-                <option value="question">Question</option>
-                <option value="note">Note</option>
-              </select>
-              <textarea
-                aria-label="Comment"
-                placeholder="Write a comment for the agent"
-                value={body()}
-                onInput={(e) => setBody(e.currentTarget.value)}
-              />
-              <div class="row">
-                <button class="primary" type="button" onClick={addComment}>
-                  Add comment
-                </button>
-              </div>
-            </section>
-
-            <Show when={snap().drafts.length > 0}>
-              <section>
-                <h3>Not sent yet</h3>
-                <For each={snap().drafts}>{(draft) => <DraftLine draft={draft} fb={fb} />}</For>
-              </section>
-            </Show>
-
-            <section>
-              <h3>Threads</h3>
-              <Show
-                when={snap().threads.length > 0}
-                fallback={<div class="muted">No comments yet.</div>}
-              >
-                <For each={snap().threads}>
-                  {(thread) => (
-                    <ThreadCard
-                      thread={thread}
-                      fb={fb}
-                      reply={replies()[thread.id] ?? ""}
-                      onReply={(value) => setReply(thread.id, value)}
-                      onSend={() => reply(thread.id)}
-                      versionUrl={versionUrl}
-                    />
-                  )}
-                </For>
-              </Show>
-            </section>
-
-            <Show when={snap().asks.length > 0}>
-              <section>
-                <h3>Questions on this page</h3>
-                <For each={snap().asks}>
-                  {(ask) => (
-                    <div class="muted">
-                      {ask.prompt}:{" "}
-                      {ask.answered ? ask.chosen.join(", ") || "answered" : "not answered"}
-                      {ask.unsent ? " (not sent yet)" : ""}
-                    </div>
-                  )}
-                </For>
-              </section>
-            </Show>
-
-            <section>
-              <div class="row">
-                <button
-                  class="primary"
-                  type="button"
-                  disabled={snap().send.state === "sending"}
-                  onClick={() => void send()}
-                >
-                  Send{snap().unsent > 0 ? ` (${snap().unsent})` : ""}
-                </button>
-                <button type="button" onClick={() => void copy()}>
-                  Copy
-                </button>
-                <Show when={snap().send.state === "failed"}>
-                  <button type="button" onClick={() => fb.unsend()}>
-                    Keep as unsent
-                  </button>
-                </Show>
-              </div>
-              <Show when={snap().send.state === "failed"}>
-                <div class="problem">{snap().send.error}</div>
-              </Show>
-              <Show when={snap().rounds.sent > 0}>
-                <div class="muted">
-                  Round {snap().rounds.sent}:{" "}
-                  {snap().rounds.read >= snap().rounds.sent ? "read by the agent" : "not read yet"}
-                </div>
-              </Show>
-              <Show when={notice()}>
-                <div class="notice" role="status">
-                  {notice()}
-                </div>
-              </Show>
-              <Show when={copied() !== null}>
-                <textarea class="copy" readOnly aria-label="Text to copy" value={copied() ?? ""} />
-              </Show>
-            </section>
-          </div>
-        </Show>
+      <Show when={drawing()} keyed fallback={<Main />}>
+        {(handle) => <DrawBar handle={handle} view={snap().drawing} />}
       </Show>
     </>
   );
@@ -285,6 +326,13 @@ function ThreadCard(props: {
           {describe(t().anchor)}
         </button>
       </div>
+      <Show when={t().picture}>
+        {(src) => (
+          <a href={src()} target="_blank" rel="noopener">
+            <img class="picture" src={src()} alt="Picture of the drawing" loading="lazy" />
+          </a>
+        )}
+      </Show>
       <Show when={t().anchorState !== "here"}>
         <div class="muted">
           <Show when={t().anchorState === "elsewhere"} fallback={anchorNote(t().anchorState)}>
@@ -352,9 +400,56 @@ function anchorNote(state: ThreadView["anchorState"]): string {
   return "";
 }
 
+// A short name for a target. The heading path comes after it, so equal labels can be told apart.
 function describe(anchor: Anchor): string {
   if (anchor.type === "page") return "Whole page";
-  if (anchor.type === "element") return `Element: ${anchor.on.label}`;
-  if (anchor.type === "text") return `Text: “${anchor.exact.slice(0, 80)}”`;
+  if (anchor.type === "element") return `Element: ${placed(anchor.on)}`;
+  if (anchor.type === "text") {
+    const where = anchor.context ? ` (under ${anchor.context})` : "";
+    return `Text: “${anchor.exact.slice(0, 80)}”${where}`;
+  }
+  if (anchor.type === "drawing") return `Drawing on ${placed(anchor.on)}`;
   return "Unsupported target";
+}
+
+function placed(ref: { label: string; context?: string }): string {
+  return ref.context ? `${ref.label} (under ${ref.context})` : ref.label;
+}
+
+// The bar shown while a drawing is open: the controls, the stroke count and any problem.
+function DrawBar(props: { handle: Drawing; view: DrawingView | null }) {
+  const view = () => props.view;
+  return (
+    <div class="panel" role="region" aria-label="Drawing on the page">
+      <div class="bar">
+        <span>
+          Draw on the page. <span class="muted">Strokes: {view()?.strokes ?? 0}</span>
+        </span>
+      </div>
+      <div class="row">
+        <button type="button" disabled={view()?.saving} onClick={() => props.handle.undo()}>
+          Undo
+        </button>
+        <button type="button" disabled={view()?.saving} onClick={() => props.handle.clear()}>
+          Clear
+        </button>
+        <button
+          class="primary"
+          type="button"
+          disabled={view()?.saving}
+          onClick={() => props.handle.finish()}
+        >
+          {view()?.saving ? "Saving the picture…" : "Done"}
+        </button>
+        <button type="button" disabled={view()?.saving} onClick={() => props.handle.cancel()}>
+          Cancel
+        </button>
+      </div>
+      <Show when={view()?.error}>
+        <div class="problem" role="status">
+          {view()?.error}
+        </div>
+      </Show>
+    </div>
+  );
 }
