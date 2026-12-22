@@ -2,7 +2,7 @@
 // drawn on is still there with the same size, and every element it touched is still where it was.
 // Otherwise nothing is drawn. The picture an agent reads is the real record either way.
 import type { Anchor } from "../../core/types.js";
-import { resolveElement } from "../anchors/elements.js";
+import { resolveElement } from "../../anchors/elements.js";
 import { uiRoot } from "../host.js";
 import { paintInk } from "./ink.js";
 

@@ -1,7 +1,7 @@
 // Finds where an anchor is on the current page. Nothing is guessed: no match, or several, is reported.
 import type { Anchor } from "../core/types.js";
-import { resolveElement } from "./anchors/elements.js";
-import { resolveText } from "./anchors/text.js";
+import { resolveElement } from "../anchors/elements.js";
+import { resolveText } from "../anchors/text.js";
 
 export type Located =
   | { status: "available"; target: Element | Range }

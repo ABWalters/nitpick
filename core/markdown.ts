@@ -1,38 +1,8 @@
 // Text for an agent: the rounds it has been asked to act on, one section per thread.
 // Each thread shows its target, the conversation so far, the new comments and ready-made commands.
+import { describeAnchor, indent } from "./format.js";
 import { threadsOf, type Message, type Thread } from "./threads.js";
-import type { Anchor, Ref, Round, Session } from "./types.js";
-
-// Where a target is, in words: the element's heading path, then its name.
-function placeOf(ref: Ref): string {
-  return ref.context ? ` under ${JSON.stringify(ref.context)}` : "";
-}
-
-export function describeAnchor(anchor: Anchor): string {
-  switch (anchor.type) {
-    case "page":
-      return "the whole page";
-    case "element":
-      return `element ${JSON.stringify(anchor.on.label)}${placeOf(anchor.on)} (${locatorOf(anchor.on)})`;
-    case "text":
-      return `selected text ${JSON.stringify(anchor.exact)}${
-        anchor.context ? ` under ${JSON.stringify(anchor.context)}` : ""
-      }`;
-    case "drawing": {
-      const count = anchor.strokes.length;
-      const strokes = count === 1 ? "1 stroke" : `${count} strokes`;
-      return `drawing (${strokes}) on element ${JSON.stringify(anchor.on.label)}${placeOf(anchor.on)}`;
-    }
-    default:
-      return `unsupported target ${JSON.stringify(anchor.type)}`;
-  }
-}
-
-function locatorOf(ref: Ref): string {
-  return ref.locator.kind === "authored"
-    ? `id ${JSON.stringify(ref.locator.value)}`
-    : `selector ${ref.locator.value}`;
-}
+import type { Round, Session } from "./types.js";
 
 // Where a saved picture is, as the agent should open it. The server passes its own path function.
 export type PictureFile = (file: string) => string;
@@ -129,9 +99,4 @@ function messageLine(message: Message): string {
   if (message.resolved && message.body === "")
     return `- ${who}${round}: marked the thread resolved`;
   return `- ${who}${round}: ${indent(message.body)}`;
-}
-
-// Continuation lines of a multi-line comment are indented, so each comment stays one block.
-function indent(text: string): string {
-  return text.split("\n").join("\n    ");
 }

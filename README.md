@@ -8,8 +8,8 @@ The agent then runs `nitpick wait`, reads the round, replies in each thread and 
 Nothing is lost if the agent is busy or restarts.
 
 Status: step 3 of the build, drawing. Element and text comments, drawings, questions, replies,
-resolve and Copy work on desktop and phone. Starting a turn in an idle session, hooks and
-publishing to npm come later.
+resolve and Copy work on desktop and phone. Starting a turn in an idle session and hooks come
+later.
 
 ## Requirements
 
@@ -166,6 +166,59 @@ An element or text comment records the headings before it, outermost first, join
 example `Direction A › Numbered steps`. The toolbar and `nitpick read` show it. This tells apart
 three "Review" buttons under different headings. Headings that contain the target are left out.
 
+## Library
+
+Two entry points let another page or extension reuse parts of nitpick without the server or a
+session. Both are plain ES modules with `.d.ts` types.
+
+```js
+import { formatComments, MAX_BODY_CHARS } from "@abwalters/nitpick/core";
+import {
+  captureElement,
+  resolveElement,
+  captureText,
+  resolveText,
+  contextOf,
+} from "@abwalters/nitpick/anchors";
+
+const ref = captureElement(clickedElement, pageRoot); // a Ref: locator, label and heading path
+const found = resolveElement(ref, pageRoot); // { status: "available", element } or "missing" / "ambiguous"
+const text = formatComments([
+  { kind: "change", anchor: { type: "element", on: ref }, body: "Shorter" },
+]);
+```
+
+- `core`: the types (`Anchor`, `Ref`, `Kind`), `MAX_BODY_CHARS`, `describeAnchor` and
+  `formatComments(comments)`. The formatter writes one numbered item per comment: its kind, its
+  target and its body. It has no DOM and no Node imports.
+- `anchors`: capture and resolve an element (`captureElement`, `resolveElement`), a selected text
+  quote (`captureText`, `resolveText`) and the heading path above a node (`contextOf`).
+
+Hosts can change two defaults, through an options object as the last argument of each function:
+
+| Option              | Default                              | Meaning                                                         |
+| ------------------- | ------------------------------------ | --------------------------------------------------------------- |
+| `authoredAttribute` | `data-nitpick-id`                    | Attribute that gives an element a stable name.                  |
+| `excluded`          | `[data-nitpick-exclude], nitpick-ui` | CSS selector for parts of the page that cannot be commented on. |
+
+Installing needs access to GitHub Packages. Point the scope at it in `.npmrc`:
+
+```ini
+@abwalters:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
+
+`pnpm run smoke` packs the package, installs the tarball in a throwaway project, typechecks both
+entry points and bundles them. It fails if the bundle contains server, zod or Solid code.
+
+### Release
+
+Bump `version` in `package.json` in a pull request and merge it. Then tag the merged commit and
+push the tag: `git tag v<version> && git push origin v<version>`. The `Publish package` workflow
+checks the tag against the version and `main`, runs the checks, packs once, runs the smoke test on
+that tarball and publishes it to GitHub Packages with `GITHUB_TOKEN`. A re-run is
+`gh workflow run publish.yml --ref v<version>`.
+
 ## Settings
 
 | Variable             | Default                               | Meaning                                                                                                  |
@@ -199,10 +252,13 @@ are refused. Copy uses the clipboard, which browsers allow only on HTTPS.
 
 ## Layout
 
-- `core/`: data types and pure rules: rounds, replies, threads and the text for an agent. No DOM or
-  Node imports. `tsconfig.core.json` and `test/core-rules.test.ts` check this.
-- `browser/`: the public API (`connect`), element and text anchors, picking, the toolbar and the
-  bundled module `/nitpick.js`.
+- `core/`: data types and pure rules: rounds, replies, threads, the text for an agent and the plain
+  list formatter. No DOM or Node imports. `tsconfig.core.json` and `test/core-rules.test.ts` check
+  this. This is the `@abwalters/nitpick/core` entry point.
+- `anchors/`: element and text anchors and heading paths, with the two host options. DOM code, no
+  server or Solid imports. This is the `@abwalters/nitpick/anchors` entry point, and the browser
+  code uses it too.
+- `browser/`: the public API (`connect`), picking, the toolbar and the bundled module `/nitpick.js`.
 - `node/`: the server, storage, the agent socket, input checks and the `nitpick` command.
 - `test/`: rules, and behaviour over HTTP and the command line.
 - `examples/`: an example page with its own UI, and an example systemd user unit (not installed).
@@ -217,5 +273,5 @@ with care.
 
 ## Not yet
 
-Starting a turn in an idle session, hooks, fuzzy matching of anchors, several reviewers,
-npm publishing and a licence.
+Starting a turn in an idle session, hooks, fuzzy matching of anchors, several reviewers and a
+licence.

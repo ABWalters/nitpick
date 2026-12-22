@@ -1,4 +1,7 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["core/**/*.ts", "node/**/*.ts", "test/**/*.ts"]
+  "compilerOptions": {
+    "declaration": true
+  },
+  "include": ["core/**/*.ts", "anchors/**/*.ts", "node/**/*.ts", "test/**/*.ts"]
 }

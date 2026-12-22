@@ -1,18 +1,24 @@
 // The heading path of an element or a piece of text: the headings before it, outermost first, e.g.
 // "Direction A › Numbered steps". Three "Review" buttons under three headings differ only here.
+import { withDefaults, type AnchorOptions } from "./options.js";
+
 const HEADINGS = "h1, h2, h3, h4, h5, h6";
 const SEPARATOR = " › ";
 const HEADING_LIMIT = 80;
-const EXCLUDE = "[data-nitpick-exclude], nitpick-ui";
 
 // Headings that come before `node` in the page and do not contain it, joined into one path.
 // Undefined when no heading comes before it.
-export function contextOf(node: Node, root: Element): string | undefined {
+export function contextOf(
+  node: Node,
+  root: Element,
+  options: AnchorOptions = {},
+): string | undefined {
+  const { excluded } = withDefaults(options);
   const anchor = node instanceof Element ? node : node.parentElement;
   if (!anchor) return undefined;
   const path: { level: number; text: string }[] = [];
   for (const heading of root.querySelectorAll(HEADINGS)) {
-    if (heading.contains(anchor) || heading.closest(EXCLUDE)) continue;
+    if (heading.contains(anchor) || heading.closest(excluded)) continue;
     // Only headings that start before the node count.
     if (!(heading.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
     const text = headingText(heading);

@@ -1,32 +1,56 @@
 {
   "name": "@abwalters/nitpick",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
   "description": "Send feedback on a published HTML page back to the coding agent that made it.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ABWalters/nitpick.git"
+  },
   "bin": {
     "nitpick": "./dist/node/cli.js"
   },
   "files": [
-    "dist",
+    "dist/anchors",
+    "dist/browser/nitpick.js",
+    "dist/core",
+    "dist/node",
     "skills"
   ],
   "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "default": "./dist/core/index.js"
+    },
+    "./anchors": {
+      "types": "./dist/anchors/index.d.ts",
+      "default": "./dist/anchors/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "restricted",
+    "registry": "https://npm.pkg.github.com"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && vite build",
+    "prepack": "pnpm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.core.json",
     "test": "pnpm run build && node --test 'dist/test/*.test.js'",
     "check": "pnpm run typecheck && pnpm run checkFormat && pnpm run test",
+    "smoke": "node scripts/smoke-packed.mjs",
     "format": "oxfmt",
     "checkFormat": "oxfmt --check ."
   },
   "dependencies": {
-    "modern-screenshot": "^4.7.0",
-    "solid-js": "1.9.18",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "modern-screenshot": "^4.7.0",
     "oxfmt": "0.74.0",
+    "solid-js": "1.9.18",
     "typescript": "^7.1.2",
     "vite": "8.3.5",
     "vite-plugin-solid": "2.11.16"
