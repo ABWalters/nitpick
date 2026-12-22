@@ -5,14 +5,18 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import { chmod, mkdir, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { pendingRounds } from "../core/session.js";
+import { ServiceError } from "./errors.js";
 import { MAX_SOCKET_LINE_BYTES } from "./limits.js";
+import { decodeFiles } from "./publish.js";
 import {
   type Context,
   ackRounds,
+  agentReply,
+  history,
   listPending,
   publish,
+  publishRevision,
   requireSession,
-  ServiceError,
   unread,
 } from "./service.js";
 
@@ -100,13 +104,32 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
     switch (request.cmd) {
       case "open": {
         const html = text(request, "html");
-        return reply(socket, { ok: true, ...(await publish(ctx, html)) });
+        const files = decodeFiles(request.files);
+        return reply(socket, { ok: true, ...(await publish(ctx, html, files)) });
+      }
+      case "publish": {
+        const id = text(request, "id");
+        const html = text(request, "html");
+        const files = decodeFiles(request.files);
+        return reply(socket, { ok: true, ...(await publishRevision(ctx, id, html, files)) });
       }
       case "wait":
         return wait(socket, ctx, text(request, "id"));
       case "read": {
         const result = unread(ctx, text(request, "id"));
         return reply(socket, { ok: true, ...result });
+      }
+      case "show":
+        return reply(socket, { ok: true, ...history(ctx, text(request, "id")) });
+      case "reply": {
+        const id = text(request, "id");
+        const result = await agentReply(ctx, id, {
+          thread: text(request, "thread"),
+          body: text(request, "body"),
+          resolve: request.resolve === true,
+          seen: optional(request, "seen"),
+        });
+        return reply(socket, { ok: true, id, ...result });
       }
       case "ack": {
         const id = text(request, "id");
@@ -148,6 +171,15 @@ function text(request: Record<string, unknown>, key: string): string {
   const value = request[key];
   if (typeof value !== "string" || value === "") {
     throw new ServiceError(400, `${key} is required`);
+  }
+  return value;
+}
+
+function optional(request: Record<string, unknown>, key: string): string | undefined {
+  const value = request[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value === "") {
+    throw new ServiceError(400, `${key} must be text`);
   }
   return value;
 }

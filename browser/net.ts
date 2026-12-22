@@ -1,0 +1,63 @@
+// Calls to the page's own server. The page tells the toolbar where its session lives.
+import type { Round, Session } from "../core/types.js";
+
+export interface Endpoints {
+  session: string; // the session id
+  revision: number; // the revision this page shows
+  api: URL; // the session's address, plus "nitpick/"
+}
+
+// The injected script tag carries the session, the revision and the session address.
+export function endpoints(): Endpoints | null {
+  const tag = document.querySelector<HTMLScriptElement>("script[data-nitpick-session]");
+  if (!tag) return null;
+  const session = tag.dataset.nitpickSession ?? "";
+  const revision = Number(tag.dataset.nitpickRevision);
+  const base = tag.dataset.nitpickBase ?? "";
+  if (!session || !Number.isInteger(revision) || !base.endsWith("/")) return null;
+  return { session, revision, api: new URL(`${base}nitpick/`, location.href) };
+}
+
+export async function fetchSession(ends: Endpoints): Promise<Session> {
+  const res = await fetch(new URL("session", ends.api), { cache: "no-store" });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    session?: Session;
+    error?: string;
+  };
+  if (!res.ok || !body.ok || !body.session) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body.session;
+}
+
+export interface SendBody {
+  id: string;
+  revision: number;
+  posts: Round["posts"];
+  answers: Round["answers"];
+}
+
+export type SendOutcome =
+  | { ok: true; round: number }
+  | { ok: false; error: string; status: number };
+
+export async function postRound(ends: Endpoints, body: SendBody): Promise<SendOutcome> {
+  try {
+    const res = await fetch(new URL("rounds", ends.api), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+    const reply = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      round?: number;
+      error?: string;
+    };
+    if (!res.ok || !reply.ok || typeof reply.round !== "number") {
+      return { ok: false, error: reply.error ?? `HTTP ${res.status}`, status: res.status };
+    }
+    return { ok: true, round: reply.round };
+  } catch {
+    return { ok: false, error: "the network is unavailable", status: 0 };
+  }
+}

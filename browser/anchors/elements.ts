@@ -1,0 +1,234 @@
+// Element anchors. Ported from the `annotations` package the same owner maintains, trimmed to what
+// the toolbar needs: capture a target, resolve it again, and label it.
+import type { Ref } from "../../core/types.js";
+
+export const AUTHORED_ATTRIBUTE = "data-nitpick-id";
+const EXCLUDE = "[data-nitpick-exclude], nitpick-ui";
+const LABEL_LIMIT = 120;
+const LOCATOR_LIMIT = 2048;
+
+// `tabindex="-1"` only removes an element from the tab order; it does not make it interactive.
+const focusableTabindex = "[tabindex]:not([tabindex^='-'])";
+const interactive = [
+  "a[href], area[href], button, input, select, textarea, summary, [role]",
+  focusableTabindex,
+].join(", ");
+
+export type Resolution =
+  | { status: "available"; element: Element }
+  | { status: "missing" | "ambiguous" };
+
+// The element a click on `element` is about: its nearest authored or interactive ancestor, or itself.
+export function targetElementOf(element: Element, root: Element): Element {
+  return nearestAuthored(element, root) ?? nearestInteractive(element, root) ?? element;
+}
+
+export function captureElement(element: Element, root: Element): Ref {
+  if (!root.contains(element)) throw new Error("Pick an element inside the page.");
+  if (element.closest(EXCLUDE)) throw new Error("This part of the page cannot be commented on.");
+  const authored = nearestAuthored(element, root);
+  const target = authored ?? nearestInteractive(element, root) ?? element;
+  const id = authored ? authoredId(authored) : null;
+  const label = labelFor(target);
+  if (id && authoredMatches(root, id).length === 1) {
+    return { locator: { kind: "authored", value: id }, label };
+  }
+  const locator = structuralSelector(target, root);
+  if (locator.length > LOCATOR_LIMIT)
+    throw new Error("That element is too deep in the page. Pick another.");
+  return { locator: { kind: "selector", value: locator }, label };
+}
+
+// Finds the element again. Matches are never chosen among; more than one is "ambiguous".
+export function resolveElement(ref: Ref, root: Element): Resolution {
+  let matches: Element[];
+  if (ref.locator.kind === "authored") {
+    matches = authoredMatches(root, ref.locator.value);
+  } else {
+    try {
+      matches = [...root.querySelectorAll(ref.locator.value)];
+    } catch {
+      return { status: "missing" };
+    }
+  }
+  matches = matches.filter((element) => !element.closest(EXCLUDE));
+  if (matches.length === 0) return { status: "missing" };
+  if (matches.length > 1) return { status: "ambiguous" };
+  const [element] = matches;
+  return element ? { status: "available", element } : { status: "missing" };
+}
+
+// Visible elements the toolbar may point at. Used to decide whether a click is on page content.
+export function isRendered(element: Element): boolean {
+  const view = element.ownerDocument.defaultView;
+  if (view) {
+    const style = view.getComputedStyle(element);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse"
+    ) {
+      return false;
+    }
+  }
+  return [...element.getClientRects()].some((rect) => rect.width > 0 && rect.height > 0);
+}
+
+function authoredId(element: Element): string | null {
+  return element.getAttribute(AUTHORED_ATTRIBUTE)?.trim() || null;
+}
+
+function authoredMatches(root: Element, value: string): Element[] {
+  return [root, ...root.querySelectorAll(`[${AUTHORED_ATTRIBUTE}]`)].filter(
+    (element) => authoredId(element) === value,
+  );
+}
+
+function nearestAuthored(element: Element, root: Element): Element | null {
+  let current: Element | null = element;
+  while (current) {
+    if (authoredId(current)) return current;
+    if (current === root) break;
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function nearestInteractive(element: Element, root: Element): Element | null {
+  let current: Element | null = element;
+  while (current) {
+    if (current.matches(interactive)) return current;
+    if (current === root) break;
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function normalize(value: string, limit = LABEL_LIMIT): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, limit);
+}
+
+export function labelFor(element: Element): string {
+  const aria = normalize(element.getAttribute("aria-label") ?? "");
+  if (aria) return aria;
+
+  const labelledBy = element.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => {
+        const label = element.ownerDocument.getElementById(id);
+        return label ? visibleText(label, " ", true) : "";
+      })
+      .join(" ");
+    const label = normalize(text);
+    if (label) return label;
+  }
+
+  const labels = (element as HTMLInputElement).labels;
+  if (labels?.length) {
+    const label = normalize([...labels].map((item) => visibleText(item, " ", true)).join(" "));
+    if (label) return label;
+  }
+
+  const title =
+    normalize(element.getAttribute("title") ?? "") || normalize(element.getAttribute("alt") ?? "");
+  if (title) return title;
+  if (element.matches("input, textarea, select")) return element.localName;
+
+  const text = normalize(visibleText(element, " "));
+  return text || element.localName;
+}
+
+// The text a reader sees inside an element. Hidden, script and form-control text is skipped.
+function visibleText(element: Element, separator: string, includeHidden = false): string {
+  const doc = element.ownerDocument;
+  const walker = doc.createTreeWalker(element, 4); // NodeFilter.SHOW_TEXT
+  const chunks: string[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (
+      parent &&
+      !parent.closest("script, style, [data-nitpick-exclude]") &&
+      (includeHidden || !isHiddenText(parent)) &&
+      !parent.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+    ) {
+      chunks.push(node.textContent ?? "");
+    }
+  }
+  return chunks.join(separator);
+}
+
+function isHiddenText(element: Element): boolean {
+  const view = element.ownerDocument.defaultView;
+  let current: Element | null = element;
+  while (current) {
+    if (
+      current.localName === "details" &&
+      !current.hasAttribute("open") &&
+      !current.querySelector(":scope > summary")?.contains(element)
+    ) {
+      return true;
+    }
+    if (
+      current.hasAttribute("hidden") ||
+      current.getAttribute("aria-hidden")?.toLowerCase() === "true"
+    ) {
+      return true;
+    }
+    if (view) {
+      const style = view.getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      ) {
+        return true;
+      }
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function escapeIdentifier(value: string): string {
+  let escaped = "";
+  const chars = [...value];
+  for (const [index, char] of chars.entries()) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code === 0) escaped += "\uFFFD";
+    else if (
+      (code >= 1 && code <= 31) ||
+      code === 127 ||
+      (index === 0 && code >= 48 && code <= 57)
+    ) {
+      escaped += `\\${code.toString(16)} `;
+    } else if (code >= 128 || char === "-" || char === "_" || /[a-zA-Z0-9]/.test(char)) {
+      escaped += char;
+    } else {
+      escaped += `\\${char}`;
+    }
+  }
+  return escaped;
+}
+
+// A path of tags and positions from the root, e.g. ":scope > main > p:nth-of-type(2)".
+function structuralSelector(element: Element, root: Element): string {
+  if (element === root) return ":scope";
+  const parts: string[] = [];
+  let current: Element | null = element;
+  while (current && current !== root) {
+    const tag = current.localName;
+    const siblings = current.parentElement
+      ? [...current.parentElement.children].filter((child) => child.localName === tag)
+      : [];
+    const index = siblings.indexOf(current) + 1;
+    const name = escapeIdentifier(tag);
+    parts.unshift(index > 1 || siblings.length > 1 ? `${name}:nth-of-type(${index})` : name);
+    current = current.parentElement;
+  }
+  if (current !== root || parts.length === 0) {
+    throw new Error("The target must be inside the page.");
+  }
+  return `:scope > ${parts.join(" > ")}`;
+}

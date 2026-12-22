@@ -1,21 +1,18 @@
 // What the server does, with no transport details.
 // The HTTP routes and the agent socket both call these functions.
-import { accept, ack, latestRevision, pendingRounds } from "../core/session.js";
-import type { Round } from "../core/types.js";
+import { randomBytes } from "node:crypto";
+import { toMarkdown } from "../core/markdown.js";
+import { ack, accept, latestRevision, pendingRounds, reply, rounds } from "../core/session.js";
+import type { RoundEntry } from "../core/session.js";
+import type { Round, Session } from "../core/types.js";
+import { ServiceError } from "./errors.js";
 import type { Hub } from "./hub.js";
+import { MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_PAGE_BYTES, READ_LIMIT_BYTES } from "./limits.js";
 import { injectScript, titleOf } from "./page.js";
-import { MAX_NOTE_CHARS, MAX_PAGE_BYTES, READ_LIMIT_BYTES } from "./limits.js";
+import { checkPage, type AssetFile } from "./publish.js";
 import type { Store, Stored } from "./store.js";
 
-// An error with the HTTP status a route should use for it.
-export class ServiceError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
+export { ServiceError } from "./errors.js";
 
 export interface Context {
   store: Store;
@@ -27,31 +24,99 @@ export interface Published {
   id: string;
   title: string;
   url: string;
+  revision: number;
+  warnings: string[];
 }
 
-export async function publish(ctx: Context, html: string): Promise<Published> {
+// Stores the page as a new session with revision 1.
+export async function publish(ctx: Context, html: string, files: AssetFile[]): Promise<Published> {
+  const { warnings } = preparePage(html, files);
+  const stored = await ctx.store.create(titleOf(html), html, files, new Date().toISOString());
+  return {
+    id: stored.session.id,
+    title: stored.session.title,
+    url: pageUrl(ctx, stored),
+    revision: 1,
+    warnings,
+  };
+}
+
+// Stores the page as the next revision of an existing session. The link does not change.
+export async function publishRevision(
+  ctx: Context,
+  id: string,
+  html: string,
+  files: AssetFile[],
+): Promise<Published> {
+  const stored = requireSession(ctx, id);
+  const { warnings } = preparePage(html, files);
+  const revision = await ctx.store.addRevision(stored, html, files, new Date().toISOString());
+  return {
+    id,
+    title: stored.session.title,
+    url: pageUrl(ctx, stored),
+    revision,
+    warnings,
+  };
+}
+
+function preparePage(html: string, files: AssetFile[]): { warnings: string[] } {
   if (Buffer.byteLength(html) > MAX_PAGE_BYTES) {
     throw new ServiceError(413, "the page is larger than 5 MiB");
   }
-  const stored = await ctx.store.create(titleOf(html), html, new Date().toISOString());
-  return { id: stored.session.id, title: stored.session.title, url: pageUrl(ctx, stored) };
+  if (files.length > MAX_ASSET_FILES) {
+    throw new ServiceError(413, `more than ${MAX_ASSET_FILES} extra files`);
+  }
+  if (files.reduce((sum, file) => sum + file.data.length, 0) > MAX_ASSET_BYTES) {
+    throw new ServiceError(413, "the extra files are larger than 20 MiB in total");
+  }
+  const check = checkPage(html, files);
+  if (check.errors.length > 0) throw new ServiceError(400, check.errors.join("; "));
+  return { warnings: check.warnings };
 }
 
 export function pageUrl(ctx: Context, stored: Stored): string {
-  return `${ctx.origin}/s/${stored.pageToken}/`;
+  return `${ctx.origin}${sessionBase(stored)}`;
 }
 
-// The current revision of a page, with the toolbar script added.
-export async function pageFor(ctx: Context, token: string, scriptSrc: string): Promise<string> {
-  const stored = ctx.store.byToken(token);
-  const n = stored && latestRevision(stored.session);
-  if (!stored || n === undefined) throw new ServiceError(404, "no such page");
-  return injectScript(await ctx.store.revisionHtml(stored, n), scriptSrc);
+export function sessionBase(stored: Stored): string {
+  return `/s/${stored.pageToken}/`;
 }
 
-export interface SendInput {
-  id: string;
-  note: string;
+// A revision of the page with the toolbar script added. Null version means the latest one.
+export async function pageFor(
+  ctx: Context,
+  token: string,
+  version: number | undefined,
+): Promise<string> {
+  const stored = requireToken(ctx, token);
+  const n = version ?? latestRevision(stored.session);
+  if (n === undefined || !stored.session.revisions.some((r) => r.n === n)) {
+    throw new ServiceError(404, "no such page");
+  }
+  const html = await ctx.store.revisionHtml(stored, n);
+  return injectScript(html, {
+    session: stored.session.id,
+    revision: n,
+    base: sessionBase(stored),
+  });
+}
+
+// A file that a revision published next to its page. Null when there is none.
+export async function assetFor(
+  ctx: Context,
+  token: string,
+  version: number | undefined,
+  rel: string,
+): Promise<Buffer | null> {
+  const stored = requireToken(ctx, token);
+  const n = version ?? latestRevision(stored.session);
+  if (n === undefined || !stored.session.revisions.some((r) => r.n === n)) return null;
+  return ctx.store.revisionFile(stored, n, rel);
+}
+
+export function sessionFor(ctx: Context, token: string): Session {
+  return requireToken(ctx, token).session;
 }
 
 export interface Sent {
@@ -59,20 +124,10 @@ export interface Sent {
   duplicate: boolean;
 }
 
-export async function sendRound(ctx: Context, token: string, input: SendInput): Promise<Sent> {
-  const stored = ctx.store.byToken(token);
-  if (!stored) throw new ServiceError(404, "no such page");
-  const revision = latestRevision(stored.session);
-  if (revision === undefined) throw new ServiceError(404, "the page has no revision");
-  const result = accept(stored.session, {
-    type: "round",
-    id: input.id,
-    revision,
-    at: new Date().toISOString(),
-    note: input.note,
-    posts: [],
-    answers: [],
-  });
+// Stores a Send from the page. A round id already stored changes nothing.
+export async function sendRound(ctx: Context, token: string, entry: RoundEntry): Promise<Sent> {
+  const stored = requireToken(ctx, token);
+  const result = accept(stored.session, entry);
   if (!result.ok) throw new ServiceError(400, result.error);
   const { session, round, duplicate } = result.value;
   if (duplicate) return { round: round.n, duplicate: true };
@@ -81,11 +136,43 @@ export async function sendRound(ctx: Context, token: string, input: SendInput): 
   return { round: round.n, duplicate: false };
 }
 
+export interface AgentReply {
+  thread: string;
+  body: string;
+  resolve: boolean;
+  seen?: string;
+}
+
+export interface AgentReplied {
+  thread: string;
+  resolved: boolean;
+  refusal?: string;
+}
+
+// Stores the agent's reply in a thread. The reply itself is kept even when its resolve is refused.
+export async function agentReply(
+  ctx: Context,
+  id: string,
+  input: AgentReply,
+): Promise<AgentReplied> {
+  const stored = requireSession(ctx, id);
+  const result = reply(stored.session, {
+    id: randomId(),
+    at: new Date().toISOString(),
+    ...input,
+  });
+  if (!result.ok) throw new ServiceError(400, result.error);
+  await ctx.store.commit(stored, result.value.session);
+  return { thread: input.thread, resolved: result.value.resolved, refusal: result.value.refusal };
+}
+
 export interface Unread {
   id: string;
   title: string;
   rounds: Round[];
   remaining: number; // unconfirmed rounds not included because of the size limit
+  lastRound: number; // number of the last round in this read, for the ack command
+  text: string; // what the agent reads for these rounds
 }
 
 // The oldest unconfirmed rounds that fit in one read. Reading does not confirm them.
@@ -95,7 +182,7 @@ export function unread(ctx: Context, id: string): Unread {
   const picked: Round[] = [];
   let bytes = 0;
   for (const round of pending) {
-    const size = Buffer.byteLength(round.note ?? "");
+    const size = Buffer.byteLength(JSON.stringify(round));
     if (picked.length > 0 && bytes + size > READ_LIMIT_BYTES) break;
     picked.push(round);
     bytes += size;
@@ -105,6 +192,18 @@ export function unread(ctx: Context, id: string): Unread {
     title: stored.session.title,
     rounds: picked,
     remaining: pending.length - picked.length,
+    lastRound: picked.at(-1)?.n ?? 0,
+    text: toMarkdown(stored.session, picked),
+  };
+}
+
+// Every round of the session, confirmed or not, as text. For an agent that has lost its context.
+export function history(ctx: Context, id: string): { id: string; title: string; text: string } {
+  const stored = requireSession(ctx, id);
+  return {
+    id,
+    title: stored.session.title,
+    text: toMarkdown(stored.session, rounds(stored.session)),
   };
 }
 
@@ -142,8 +241,12 @@ export function requireSession(ctx: Context, id: string): Stored {
   return stored;
 }
 
-export function checkNote(note: string): void {
-  if (note.length > MAX_NOTE_CHARS) {
-    throw new ServiceError(400, `the note is longer than ${MAX_NOTE_CHARS} characters`);
-  }
+function requireToken(ctx: Context, token: string): Stored {
+  const stored = ctx.store.byToken(token);
+  if (!stored) throw new ServiceError(404, "no such page");
+  return stored;
+}
+
+function randomId(): string {
+  return randomBytes(8).toString("hex");
 }

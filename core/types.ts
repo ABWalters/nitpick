@@ -1,6 +1,6 @@
 // The data model shared by the browser and the server. Types only.
 // Nothing in this folder may use DOM or Node APIs or import Node modules.
-// tsconfig.core.json checks this.
+// tsconfig.core.json checks this, and test/core-rules.test.ts checks the imports.
 
 // One published page and everything said about it, in order.
 export interface Session {
@@ -25,34 +25,36 @@ export interface Round {
   type: "round";
   id: string; // chosen by the browser, so a retry can be recognised
   n: number; // position among the rounds, counted from 1
-  revision: number;
+  revision: number; // the page revision the reviewer was looking at
   at: string;
   note?: string;
   posts: Post[];
   answers: Answer[];
 }
 
-// A reply from the agent. Not written by step 1; declared so the log type matches the spec.
+// A reply from the agent.
 export interface Reply {
   type: "reply";
   id: string;
   at: string;
   thread: string;
   body: string;
-  resolve: boolean;
-  seen: string; // last post the agent had read
+  resolve: boolean; // true only when the thread was actually resolved
+  seen: string; // id of the last post from the reviewer that the agent had read
 }
+
+export type Kind = "question" | "change" | "note";
 
 export type Post =
   | {
       do: "start";
       id: string;
       thread: string;
-      kind: "question" | "change" | "note";
+      kind: Kind;
       anchor: Anchor;
       body: string;
     }
-  | { do: "add"; id: string; thread: string; body: string }
+  | { do: "add"; id: string; thread: string; body: string } // reopens a resolved thread
   | { do: "resolve"; id: string; thread: string };
 
 export interface Option {

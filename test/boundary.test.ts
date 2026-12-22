@@ -1,16 +1,9 @@
 // Behaviour at the HTTP and CLI boundary, against a real server on a temporary state folder.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MAX_ROUND_BODY_BYTES } from "../node/limits.js";
 import { startServer } from "../node/server.js";
-import {
-  cli,
-  delay,
-  http,
-  parseOpen,
-  sandbox,
-  sendRound,
-  startCli,
-} from "./support.js";
+import { cli, delay, http, parseOpen, sandbox, sendRound, startCli } from "./support.js";
 
 test("a second Send before ack is kept, and ack confirms only what it names", async () => {
   const box = await sandbox();
@@ -93,7 +86,7 @@ test("a restart keeps unread rounds and the page link", async () => {
     assert.match(read.stdout, /kept note/);
     const page = await http(server.port, "GET", `/s/${token}/`, undefined);
     assert.equal(page.status, 200);
-    assert.match(page.body, /<script type="module" src="\/nitpick\.js"><\/script>/);
+    assert.match(page.body, /<script type="module" src="\/nitpick\.js" data-nitpick-session="/);
   } finally {
     await server.close();
   }
@@ -117,25 +110,31 @@ test("refuses foreign hosts and origins, non-JSON writes and oversized bodies", 
   try {
     const { token } = parseOpen((await cli(["open", box.htmlFile], box.env)).stdout);
     const json = { "Content-Type": "application/json" };
-    const body = JSON.stringify({ id: "round-hdr-01", note: "x" });
+    const body = JSON.stringify({ id: "round-hdr-01", revision: 1, posts: [], answers: [] });
 
     const badHost = await http(server.port, "GET", `/s/${token}/`, undefined, {
       Host: "evil.example",
     });
     assert.equal(badHost.status, 403);
 
-    const badOrigin = await http(server.port, "POST", `/s/${token}/rounds`, body, {
+    const badOrigin = await http(server.port, "POST", `/s/${token}/nitpick/rounds`, body, {
       ...json,
       Origin: "https://evil.example",
     });
     assert.equal(badOrigin.status, 403);
 
-    const plain = await http(server.port, "POST", `/s/${token}/rounds`, body, {
+    const plain = await http(server.port, "POST", `/s/${token}/nitpick/rounds`, body, {
       "Content-Type": "text/plain",
     });
     assert.equal(plain.status, 415);
 
-    const huge = await http(server.port, "POST", `/s/${token}/rounds`, "x".repeat(70_000), json);
+    const huge = await http(
+      server.port,
+      "POST",
+      `/s/${token}/nitpick/rounds`,
+      "x".repeat(MAX_ROUND_BODY_BYTES + 1),
+      json,
+    );
     assert.equal(huge.status, 413);
   } finally {
     await server.close();

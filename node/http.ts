@@ -1,21 +1,28 @@
-// Browser routes: the toolbar script, published pages, and Send. Everything is JSON except pages.
+// Browser routes. Pages and their files are served from /s/<token>/. The API lives under
+// /s/<token>/nitpick/, so a page file can never take one of its paths.
+//
+//   GET  /nitpick.js                          the toolbar and connect(), as a module
+//   GET  /s/<token>/                          the latest revision of the page
+//   GET  /s/<token>/v/<n>/                    revision n of the page
+//   GET  /s/<token>/<file>                    a file published with the latest revision
+//   GET  /s/<token>/v/<n>/<file>              a file published with revision n
+//   GET  /s/<token>/nitpick/session           the session, as JSON
+//   POST /s/<token>/nitpick/rounds            one Send, as JSON
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
+import { assetPath, contentType } from "./publish.js";
 import { MAX_ROUND_BODY_BYTES } from "./limits.js";
+import { parseRound } from "./wire.js";
 import { refuse } from "./security.js";
-import {
-  type Context,
-  checkNote,
-  pageFor,
-  type SendInput,
-  sendRound,
-  ServiceError,
-} from "./service.js";
+import { assetFor, type Context, pageFor, sendRound, ServiceError, sessionFor } from "./service.js";
 
 export const SCRIPT_PATH = "/nitpick.js";
 const TOKEN = "[A-Za-z0-9_-]{20,64}";
-const BARE_PAGE = new RegExp(`^/s/(${TOKEN})$`);
-const PAGE = new RegExp(`^/s/(${TOKEN})/$`);
-const ROUNDS = new RegExp(`^/s/(${TOKEN})/rounds$`);
+const BARE = new RegExp(`^/s/(${TOKEN})$`);
+const LATEST_PAGE = new RegExp(`^/s/(${TOKEN})/$`);
+const VERSION_PAGE = new RegExp(`^/s/(${TOKEN})/v/(\\d+)/$`);
+const SESSION = new RegExp(`^/s/(${TOKEN})/nitpick/session$`);
+const ROUNDS = new RegExp(`^/s/(${TOKEN})/nitpick/rounds$`);
+const FILE = new RegExp(`^/s/(${TOKEN})/(?:v/(\\d+)/)?(.+)$`);
 
 export function createHandler(
   ctx: Context,
@@ -39,33 +46,71 @@ async function handle(
   const refusal = refuse(req, allowed, method === "POST");
   if (refusal) return json(res, refusal.status, { ok: false, error: refusal.error });
 
+  if (url.pathname === "/favicon.ico") {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
   if (url.pathname === SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
     return send(res, 200, script, "text/javascript; charset=utf-8");
   }
-  const bare = BARE_PAGE.exec(url.pathname);
+  const bare = BARE.exec(url.pathname);
   if (bare && method === "GET") {
     res.writeHead(308, { Location: `/s/${bare[1]}/` });
     res.end();
     return;
   }
-  const page = PAGE.exec(url.pathname);
-  if (page && method === "GET") {
-    const html = await pageFor(ctx, page[1] ?? "", SCRIPT_PATH);
+  const latest = LATEST_PAGE.exec(url.pathname) ?? VERSION_PAGE.exec(url.pathname);
+  if (latest && method === "GET") {
+    const version = latest[2] === undefined ? undefined : Number(latest[2]);
+    const html = await pageFor(ctx, latest[1] ?? "", version);
     return send(res, 200, html, "text/html; charset=utf-8", {
       "Content-Security-Policy": "frame-ancestors 'none'",
     });
   }
+  const session = SESSION.exec(url.pathname);
+  if (session && method === "GET") {
+    return json(res, 200, { ok: true, session: sessionFor(ctx, session[1] ?? "") });
+  }
   const rounds = ROUNDS.exec(url.pathname);
   if (rounds && method === "POST") {
-    const input = parseSend(await readBody(req, MAX_ROUND_BODY_BYTES));
-    const sent = await sendRound(ctx, rounds[1] ?? "", input);
+    const at = new Date().toISOString();
+    const entry = parseRound(parseJson(await readBody(req, MAX_ROUND_BODY_BYTES)), at);
+    const sent = await sendRound(ctx, rounds[1] ?? "", entry);
     return json(res, sent.duplicate ? 200 : 201, {
       ok: true,
       round: sent.round,
       duplicate: sent.duplicate,
     });
   }
+  const file = FILE.exec(url.pathname);
+  if (file && method === "GET") {
+    return serveFile(ctx, res, file[1] ?? "", file[2], file[3] ?? "");
+  }
   return json(res, 404, { ok: false, error: "not found" });
+}
+
+async function serveFile(
+  ctx: Context,
+  res: ServerResponse,
+  token: string,
+  version: string | undefined,
+  encoded: string,
+): Promise<void> {
+  if (encoded.startsWith("nitpick/")) return json(res, 404, { ok: false, error: "not found" });
+  let rel: string | null;
+  try {
+    rel = assetPath(decodeURIComponent(encoded));
+  } catch {
+    rel = null;
+  }
+  const data = rel === null ? null : await assetFor(ctx, token, optionalNumber(version), rel);
+  if (data === null) return json(res, 404, { ok: false, error: "not found" });
+  return send(res, 200, data, contentType(rel ?? ""));
+}
+
+function optionalNumber(value: string | undefined): number | undefined {
+  return value === undefined ? undefined : Number(value);
 }
 
 // A body larger than the limit is refused at once; its remaining bytes are not stored.
@@ -86,22 +131,12 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
   });
 }
 
-function parseSend(body: string): SendInput {
-  let value: unknown;
+function parseJson(body: string): unknown {
   try {
-    value = JSON.parse(body);
+    return JSON.parse(body);
   } catch {
     throw new ServiceError(400, "the body must be JSON");
   }
-  const { id, note } = (value ?? {}) as Record<string, unknown>;
-  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
-    throw new ServiceError(400, "id must be the round id chosen by the page");
-  }
-  if (typeof note !== "string" || note.trim() === "") {
-    throw new ServiceError(400, "note is required");
-  }
-  checkNote(note);
-  return { id, note };
 }
 
 function fail(res: ServerResponse, err: unknown): void {
@@ -124,7 +159,7 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 function send(
   res: ServerResponse,
   status: number,
-  body: string,
+  body: string | Buffer,
   type: string,
   extra: Record<string, string> = {},
 ): void {

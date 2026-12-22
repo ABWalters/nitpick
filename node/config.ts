@@ -26,9 +26,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
 
 // $XDG_RUNTIME_DIR is private to the user. The state folder is the fallback.
 function defaultSocketPath(runtimeDir: string | undefined, stateDir: string): string {
-  return runtimeDir
-    ? join(runtimeDir, "nitpick", "agent.sock")
-    : join(stateDir, "agent.sock");
+  return runtimeDir ? join(runtimeDir, "nitpick", "agent.sock") : join(stateDir, "agent.sock");
 }
 
 function parsePort(value: string | undefined): number {

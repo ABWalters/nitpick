@@ -1,10 +1,16 @@
 // Keeps sessions on disk: one private folder per session, with its page revisions.
 // Each session.json is replaced in one step (write a temp file, then rename), so a crash
 // never leaves a half-written file.
+//
+// Layout of a session folder:
+//   session.json
+//   revisions/<n>.html          the page, as published
+//   revisions/<n>.files/<path>  the extra files of that revision, at their page-relative paths
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Session } from "../core/types.js";
+import type { AssetFile } from "./publish.js";
 
 export interface Stored {
   pageToken: string; // unguessable; the only key that opens the page
@@ -46,11 +52,10 @@ export class Store {
     return [...this.#byId.values()];
   }
 
-  async create(title: string, html: string, at: string): Promise<Stored> {
+  async create(title: string, html: string, files: AssetFile[], at: string): Promise<Stored> {
     const id = this.#freshId();
-    const dir = this.#dir(id);
-    await mkdir(join(dir, "revisions"), { recursive: true, mode: 0o700 });
-    await writeFile(join(dir, "revisions", "1.html"), html, { mode: 0o600 });
+    await mkdir(join(this.#dir(id), "revisions"), { recursive: true, mode: 0o700 });
+    await this.#writeRevision(id, 1, html, files);
     const stored: Stored = {
       pageToken: randomBytes(24).toString("base64url"),
       session: {
@@ -67,6 +72,17 @@ export class Store {
     return stored;
   }
 
+  // Stores the page as the next revision. Earlier revisions stay as they were.
+  async addRevision(stored: Stored, html: string, files: AssetFile[], at: string): Promise<number> {
+    const n = (stored.session.revisions.at(-1)?.n ?? 0) + 1;
+    await this.#writeRevision(stored.session.id, n, html, files);
+    await this.commit(stored, {
+      ...stored.session,
+      revisions: [...stored.session.revisions, { n, sha256: sha256(html), at }],
+    });
+    return n;
+  }
+
   // Makes `next` the session in memory, then saves it. If the save fails, the old session is back.
   async commit(stored: Stored, next: Session): Promise<void> {
     const previous = stored.session;
@@ -80,8 +96,28 @@ export class Store {
   }
 
   async revisionHtml(stored: Stored, n: number): Promise<string> {
-    const path = join(this.#dir(stored.session.id), "revisions", `${n}.html`);
-    return readFile(path, "utf8");
+    return readFile(join(this.#dir(stored.session.id), "revisions", `${n}.html`), "utf8");
+  }
+
+  // A file of a revision, or null when the revision has no such file. `rel` must already be checked.
+  async revisionFile(stored: Stored, n: number, rel: string): Promise<Buffer | null> {
+    const path = join(this.#dir(stored.session.id), "revisions", `${n}.files`, ...rel.split("/"));
+    try {
+      return await readFile(path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  async #writeRevision(id: string, n: number, html: string, files: AssetFile[]): Promise<void> {
+    const dir = join(this.#dir(id), "revisions");
+    await writeAtomic(join(dir, `${n}.html`), html);
+    for (const file of files) {
+      const target = join(dir, `${n}.files`, ...file.path.split("/"));
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+      await writeFile(target, file.data, { mode: 0o600 });
+    }
   }
 
   // Saves go in order per session, and each one writes the newest state.
@@ -93,7 +129,10 @@ export class Store {
         JSON.stringify({ pageToken: stored.pageToken, session: stored.session }, null, 2),
       ),
     );
-    this.#writes.set(id, job.catch(() => {}));
+    this.#writes.set(
+      id,
+      job.catch(() => {}),
+    );
     return job;
   }
 

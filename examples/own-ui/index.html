@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en" data-nitpick-ui="none">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Example: a page with its own feedback UI</title>
+    <style>
+      body {
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        margin: 0 auto;
+        max-width: 42rem;
+        padding: 1rem 1rem 12rem;
+        color: #111;
+      }
+      .card {
+        border: 1px solid #ccc;
+        border-radius: 8px;
+        padding: 0.75rem 1rem;
+        margin: 1rem 0;
+      }
+      .panel {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: #fff;
+        border-top: 1px solid #888;
+        padding: 0.75rem;
+        max-height: 45vh;
+        overflow: auto;
+        display: grid;
+        gap: 0.5rem;
+      }
+      .panel button,
+      .panel input {
+        font: inherit;
+        min-height: 44px;
+      }
+      .thread {
+        border: 1px solid #ddd;
+        border-radius: 6px;
+        padding: 0.4rem;
+        font-size: 14px;
+      }
+      .thread.resolved {
+        opacity: 0.6;
+      }
+      .flag {
+        font-size: 14px;
+        color: #444;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 id="title">Rollout plan</h1>
+    <section class="card" data-nitpick-id="summary">
+      <p>The migration runs in two stages. The first stage moves the reporting tables.</p>
+    </section>
+    <section class="card" data-nitpick-id="risks">
+      <h2>Risks</h2>
+      <p>Old dashboards may read stale rows for up to an hour after the move.</p>
+    </section>
+    <fieldset data-nitpick-ask="density">
+      <legend>Which density should the dashboard use?</legend>
+      <label><input type="radio" name="density" value="compact" /> Compact</label>
+      <label><input type="radio" name="density" value="comfortable" /> Comfortable</label>
+    </fieldset>
+
+    <div class="panel" id="panel" aria-label="Feedback" data-nitpick-exclude>
+      <div class="flag" id="status">Connecting…</div>
+      <div class="flag" id="draftCount"></div>
+      <div id="threads"></div>
+      <div>
+        <button id="pick" type="button">Pick an element</button>
+        <button id="useSelection" type="button">Use selected text</button>
+        <button id="add" type="button">Comment on the target</button>
+      </div>
+      <textarea id="text" rows="2" aria-label="Comment" placeholder="Write a comment"></textarea>
+      <div>
+        <button id="send" type="button">Send</button>
+        <button id="copy" type="button">Copy</button>
+      </div>
+    </div>
+
+    <script type="module">
+      // Only the public API is used here: connect() and the functions it returns.
+      import { connect } from "/nitpick.js";
+
+      const fb = connect();
+      let target = { type: "page" };
+      const $ = (id) => document.getElementById(id);
+
+      function render(state) {
+        $("status").textContent = state.page.online
+          ? `Version ${state.page.revision}` +
+            (state.page.newer ? ` (version ${state.page.latest} is ready)` : "")
+          : "Server unreachable; your drafts are kept on this device";
+        $("draftCount").textContent = state.unsent ? `${state.unsent} unsent` : "";
+        const list = $("threads");
+        list.replaceChildren(
+          ...state.threads.map((t) => {
+            const box = document.createElement("div");
+            box.className = "thread" + (t.state === "resolved" ? " resolved" : "");
+            const messages = t.messages.map(
+              (m) => `${m.from === "you" ? "You" : "Agent"}: ${m.body || "resolved"}`,
+            );
+            box.textContent = `${t.kind} (${t.anchorState}): ${messages.join(" / ")}`;
+            return box;
+          }),
+        );
+      }
+
+      fb.subscribe(() => render(fb.getSnapshot()));
+      render(fb.getSnapshot());
+
+      // Picking waits for the next click; the example keeps the anchor until a comment is added.
+      $("pick").onclick = async () => {
+        try {
+          target = await fb.pick();
+        } catch (err) {
+          $("status").textContent = err.message;
+        }
+      };
+      $("useSelection").onclick = () => {
+        try {
+          target = fb.fromSelection();
+        } catch (err) {
+          $("status").textContent = err.message;
+        }
+      };
+      $("add").onclick = () => {
+        try {
+          fb.comment({ kind: "change", anchor: target, body: $("text").value });
+          $("text").value = "";
+          target = { type: "page" };
+        } catch (err) {
+          $("status").textContent = err.message;
+        }
+      };
+      $("send").onclick = async () => {
+        const result = await fb.send();
+        $("status").textContent = result.ok
+          ? `Saved as round ${result.round}. The agent has not read it yet.`
+          : `Not sent: ${result.error}. Your drafts are kept.`;
+      };
+      $("copy").onclick = async () => {
+        const result = await fb.copy();
+        $("status").textContent = result.ok ? "Copied." : result.error;
+      };
+    </script>
+  </body>
+</html>
