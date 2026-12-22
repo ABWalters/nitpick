@@ -22,10 +22,17 @@ export function injectScript(html: string, tag: PageTag): string {
     ` data-nitpick-revision="${tag.revision}"` +
     ` data-nitpick-base="${escapeAttr(tag.base)}"></script>`;
   const withViewport = addViewport(html);
-  const at = withViewport.search(/<\/body\s*>/i);
+  const at = lastBodyEnd(withViewport);
   return at === -1
     ? `${withViewport}\n${script}`
     : `${withViewport.slice(0, at)}${script}${withViewport.slice(at)}`;
+}
+
+// The last </body>: a "</body>" inside a script string or an srcdoc comes earlier in the page.
+function lastBodyEnd(html: string): number {
+  let at = -1;
+  for (const match of html.matchAll(/<\/body\s*>/gi)) at = match.index;
+  return at;
 }
 
 const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">';

@@ -1,6 +1,6 @@
 // The command side reads the extra files of a page and sends them to the server as base64.
 // A file keeps its path relative to the page's folder, so the page's own links still work.
-import { readFile, readdir, lstat } from "node:fs/promises";
+import { readFile, readdir, lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface WireFile {
@@ -37,13 +37,22 @@ async function addFile(base: string, file: string, found: Map<string, WireFile>)
   if (!info) throw new Error(`cannot read ${file}`);
   if (info.isSymbolicLink()) throw new Error(`${file} is a symbolic link; pass the real file`);
   if (!info.isFile()) throw new Error(`${file} is not a regular file`);
+  // A parent folder can be a link that leads out of the page's folder. Check the real location.
+  const real = await realpath(file);
+  const realBase = await realpath(base);
+  const inside = relative(realBase, real);
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    throw new Error(`${file} is outside the page's folder ${base}`);
+  }
   found.set(rel, { path: rel, data: (await readFile(file)).toString("base64") });
 }
 
 // Every regular file under a folder. Symbolic links are returned as they are, so the caller refuses them.
+// Dot entries (.env, .git and the like) are skipped: they are rarely meant for a reviewer.
 async function listFiles(root: string): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
     const path = join(root, entry.name);
     if (entry.isDirectory()) out.push(...(await listFiles(path)));
     else out.push(path);
