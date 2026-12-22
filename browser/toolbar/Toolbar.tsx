@@ -140,6 +140,13 @@ export function Toolbar(props: Props) {
                 </button>
               </div>
 
+              <Show when={!snap().saved}>
+                <div class="problem" role="alert">
+                  This browser would not keep your unsent comments, so they live only in this tab.
+                  Keep this tab open, and press Send soon.
+                </div>
+              </Show>
+
               <Show when={snap().page.newer}>
                 <div class="notice">
                   Version {snap().page.latest} is ready.{" "}
@@ -441,7 +448,7 @@ function DrawBar(props: { handle: Drawing; view: DrawingView | null }) {
         >
           {view()?.saving ? "Saving the picture…" : "Done"}
         </button>
-        <button type="button" disabled={view()?.saving} onClick={() => props.handle.cancel()}>
+        <button type="button" onClick={() => props.handle.cancel()}>
           Cancel
         </button>
       </div>

@@ -64,6 +64,8 @@ export async function postRound(ends: Endpoints, body: SendBody): Promise<SendOu
 
 export type PictureOutcome = { ok: true; file: string } | { ok: false; error: string };
 
+const UPLOAD_TIMEOUT_MS = 20_000;
+
 // Saves a drawing's picture on the server. The same bytes give the same file name every time.
 export async function postPicture(ends: Endpoints, png: Uint8Array): Promise<PictureOutcome> {
   let res: Response;
@@ -73,8 +75,12 @@ export async function postPicture(ends: Endpoints, png: Uint8Array): Promise<Pic
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ png: base64Of(png) }),
       cache: "no-store",
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      return { ok: false, error: "the server did not answer in time" };
+    }
     return { ok: false, error: "the network is unavailable" };
   }
   const reply = (await res.json().catch(() => ({}))) as {

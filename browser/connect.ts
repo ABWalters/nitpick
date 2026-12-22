@@ -16,6 +16,7 @@ import { resolveAnchor } from "./locate.js";
 import { pickElement, type Pick } from "./pick.js";
 import { showInk } from "./draw/live.js";
 import { startDrawing, type Drawing, type DrawingView, type DrawOptions } from "./draw/session.js";
+import { splitIntoRounds } from "./outbox.js";
 import { endpoints, fetchSession, postPicture, postRound, type Endpoints } from "./net.js";
 import {
   loadLocal,
@@ -67,6 +68,7 @@ export interface Snapshot {
   asks: AskView[];
   unsent: number; // drafts plus answers not sent yet
   send: { state: "idle" | "sending" | "failed"; error?: string };
+  saved: boolean; // false when the browser refused to keep the drafts; they live only in this tab
   rounds: { sent: number; read: number }; // rounds the server has, and how many the agent confirmed
   picking: boolean;
   drawing: DrawingView | null; // a drawing that is open now
@@ -120,6 +122,9 @@ function create(ends: Endpoints): Nitpick {
   let online = false;
   let picker: Pick | null = null;
   let drawing: Drawing | null = null;
+  // True after a failed save. The page's copy is then the only one, so it is never replaced by a
+  // stale copy from storage until a save works again.
+  let unsaved = false;
   let selection: Anchor | null = null;
   let lastSelection: Anchor | null = null;
   let inFlight: Promise<SendResult> | null = null;
@@ -132,14 +137,15 @@ function create(ends: Endpoints): Nitpick {
 
   // Every change reads the stored state first, so a change made in another tab is kept.
   function fresh(): Local {
-    local = loadLocal(key);
+    if (!unsaved) local = loadLocal(key);
     return local;
   }
 
   function mutate(change: (l: Local) => void): void {
     const next = fresh();
     change(next);
-    saveLocal(key, next);
+    local = next;
+    unsaved = !saveLocal(key, next);
     emit();
   }
 
@@ -184,6 +190,7 @@ function create(ends: Endpoints): Nitpick {
       asks: askViews(local, unsent),
       unsent: drafts.length + unsent.size,
       send: sendStatus(),
+      saved: !unsaved,
       rounds: { sent: server ? rounds(server).length : 0, read: server?.ackedThrough ?? 0 },
       picking: picker !== null,
       drawing: drawing?.view() ?? null,
@@ -347,25 +354,29 @@ function create(ends: Endpoints): Nitpick {
   // Takes every unsent comment and changed answer, one round per revision, oldest revision first.
   // A retry sends the same round id, so the server stores a round once.
   function planRounds(l: Local): void {
-    const byRevision = new Map<number, Outbox>();
-    const roundFor = (revision: number): Outbox => {
-      let round = byRevision.get(revision);
-      if (!round) {
-        round = { id: newId(), revision, posts: [], answers: [] };
-        byRevision.set(revision, round);
-      }
-      return round;
+    const postsBy = new Map<number, Post[]>();
+    const answersBy = new Map<number, Answer[]>();
+    const add = <T>(map: Map<number, T[]>, revision: number, item: T) => {
+      map.set(revision, [...(map.get(revision) ?? []), item]);
     };
-    for (const queued of l.posts) roundFor(queued.revision).posts.push(queued.post);
+    for (const queued of l.posts) add(postsBy, queued.revision, queued.post);
     for (const saved of changedAnswers(l)) {
       const { revision, ...answer } = saved;
-      roundFor(revision).answers.push(answer);
+      add(answersBy, revision, answer);
       // Marked as sent now, so the same answer is not taken into a second round while this one waits.
       l.sent[saved.ask] = sentKeyOf(saved);
     }
     l.posts = [];
-    const planned = [...byRevision.values()].sort((a, b) => a.revision - b.revision);
-    l.outbox.push(...planned);
+    const revisions = [...new Set([...postsBy.keys(), ...answersBy.keys()])].sort((a, b) => a - b);
+    for (const revision of revisions) {
+      const rounds = splitIntoRounds(
+        revision,
+        postsBy.get(revision) ?? [],
+        answersBy.get(revision) ?? [],
+        newId,
+      );
+      l.outbox.push(...rounds);
+    }
   }
 
   async function doSend(): Promise<SendResult> {
@@ -593,7 +604,7 @@ function create(ends: Endpoints): Nitpick {
 
   // The same page open in another tab changes the stored state. Take it over and redraw.
   window.addEventListener("storage", (event) => {
-    if (event.key !== key) return;
+    if (event.key !== key || unsaved) return;
     local = loadLocal(key);
     emit();
   });
