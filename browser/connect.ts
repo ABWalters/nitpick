@@ -5,7 +5,8 @@
 //   fb.comment({ kind: "change", anchor, body });
 //   await fb.send();                             // { ok: true, round } or { ok: false, error }
 //   fb.subscribe(() => render(fb.getSnapshot()));
-import { describeAnchor, toMarkdown } from "../core/markdown.js";
+import { describeAnchor } from "../core/format.js";
+import { toMarkdown } from "../core/markdown.js";
 import { threadsOf, type Thread } from "../core/threads.js";
 import { rounds } from "../core/session.js";
 import type { Anchor, Answer, Kind, Post, Session } from "../core/types.js";
