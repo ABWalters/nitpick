@@ -75,19 +75,28 @@ export type Box = [x: number, y: number, w: number, h: number];
 export interface Ref {
   locator: { kind: "authored" | "selector"; value: string };
   label: string;
+  // The headings before the element, outermost first, joined with " › ", e.g. "Direction A › Steps".
+  context?: string;
 }
 
 export type Anchor =
   | { type: "page" }
   | { type: "element"; on: Ref }
-  | { type: "text"; exact: string; prefix: string; suffix: string; within?: Ref }
+  | {
+      type: "text";
+      exact: string;
+      prefix: string;
+      suffix: string;
+      context?: string; // the headings before the text, as in Ref.context
+      within?: Ref;
+    }
   | { type: "lines"; path: string; from: number; to: number; quote: string }
   | {
       type: "drawing";
       on: Ref;
       size: [w: number, h: number];
       viewport: [w: number, h: number];
-      strokes: [x: number, y: number][][];
-      touches: { ref: Ref; box: Box }[];
-      picture: { file: string; source: "page" | "sketch" };
+      strokes: [x: number, y: number][][]; // element-relative CSS pixels, in drawing order
+      touches: { ref: Ref; box: Box }[]; // elements under the ink; boxes are element-relative
+      picture: { file: string; source: "page" | "sketch" }; // file name of the saved PNG
     };
