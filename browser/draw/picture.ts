@@ -4,8 +4,7 @@
 //           ink on top. It needs no copy of the page, so it cannot fail for a page reason.
 // A page copy that fails, or is too large, falls back to the sketch.
 import { domToPng } from "modern-screenshot";
-import { MAX_PICTURE_BYTES } from "../../core/drawing.js";
-import type { DrawingDraft } from "./capture.js";
+import { MAX_PICTURE_BYTES, type DrawingDraft } from "../../core/drawing.js";
 import { paintInk } from "./ink.js";
 
 export type PictureSource = "page" | "sketch";
@@ -22,6 +21,7 @@ const CAPTION_HEIGHT = 28; // CSS pixels, at the foot of both kinds
 const MAX_PIXELS = 6_000_000; // the picture is drawn at most this many pixels, to keep it small
 const MAX_SCALE = 2;
 const LABEL_LIMIT = 40;
+const PAGE_COPY_TIMEOUT = 20_000; // ms; a copy that takes longer falls back to the sketch
 
 // Makes the picture. `on` is the element the drawing is on, in this page.
 export async function makePicture(
@@ -31,7 +31,11 @@ export async function makePicture(
 ): Promise<Picture> {
   if (source === "page") {
     try {
-      const png = await pagePng(draft, on);
+      const png = await withTimeout(
+        pagePng(draft, on),
+        PAGE_COPY_TIMEOUT,
+        "the page copy timed out",
+      );
       if (png.length <= MAX_PICTURE_BYTES) return { png, source: "page" };
     } catch {
       // Fall through to the sketch. The reviewer's drawing is kept either way.
@@ -45,24 +49,46 @@ async function pagePng(draft: DrawingDraft, on: Element): Promise<Uint8Array> {
   const scale = scaleFor(width, height);
   const dataUrl = await domToPng(on, {
     scale,
-    backgroundColor: "#ffffff",
     timeout: 15_000,
-    // nitpick's own layer and the page's excluded parts stay out of the copy.
-    filter: (node) =>
-      !(
-        node instanceof Element &&
-        (node.localName === "nitpick-ui" || node.hasAttribute("data-nitpick-exclude"))
-      ),
+    // nitpick's own layer is left out. Excluded parts stay in the copy's layout but are hidden,
+    // so the rest of the page keeps the place the reviewer drew on.
+    filter: (node) => !(node instanceof Element && node.localName === "nitpick-ui"),
+    onCloneEachNode: (cloned) => {
+      if (cloned instanceof HTMLElement && cloned.hasAttribute("data-nitpick-exclude")) {
+        cloned.style.visibility = "hidden";
+      }
+    },
   });
   const image = await loadImage(dataUrl);
   const canvas = canvasFor(width, height, scale);
   const ctx = contextOf(canvas);
-  ctx.fillStyle = "#ffffff";
+  // The element's own background is in the copy. Where the copy is see-through, the nearest
+  // opaque background of the page shows, as it does on screen.
+  ctx.fillStyle = backdropOf(on);
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(image, 0, 0, width * scale, height * scale);
   paintInk(ctx, draft.strokes, { scale, dx: 0, dy: 0 });
   paintCaption(ctx, draft, scale);
   return toPng(canvas);
+}
+
+// The colour an opaque background paints behind `element`: its own, else its nearest ancestor's.
+function backdropOf(element: Element): string {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    const colour = getComputedStyle(current).backgroundColor;
+    if (!isTransparent(colour)) return colour;
+  }
+  return "#ffffff";
+}
+
+function isTransparent(colour: string): boolean {
+  if (colour === "" || colour === "transparent") return true;
+  const parts =
+    /rgba?\(([^)]*)\)/
+      .exec(colour)?.[1]
+      ?.split(/[\s,/]+/)
+      .filter(Boolean) ?? [];
+  return parts.length === 4 && Number(parts[3]) === 0;
 }
 
 async function sketchPng(draft: DrawingDraft): Promise<Uint8Array> {
@@ -146,6 +172,15 @@ function paintLabel(
 
 function truncate(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+// Rejects with `message` when `work` has not settled in time. The work itself is not stopped.
+function withTimeout<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {

@@ -3,7 +3,12 @@
 // scrolling is never blocked. The ink is kept in document coordinates, so it stays put when the page
 // scrolls during a drawing.
 import type { Anchor } from "../../core/types.js";
-import { MAX_POINTS, MAX_POINTS_PER_STROKE, MAX_STROKES } from "../../core/drawing.js";
+import {
+  draftProblem,
+  MAX_POINTS,
+  MAX_POINTS_PER_STROKE,
+  MAX_STROKES,
+} from "../../core/drawing.js";
 import { resolveElement } from "../anchors/elements.js";
 import { uiRoot } from "../host.js";
 import { captureDrawing, type Point } from "./capture.js";
@@ -27,7 +32,7 @@ export interface Drawing {
   undo(): void; // removes the last stroke
   clear(): void; // removes every stroke
   finish(): void; // makes the picture, saves it and settles `done`
-  cancel(): void;
+  cancel(): void; // also works while the picture is being saved
   view(): DrawingView;
 }
 
@@ -39,6 +44,7 @@ export interface DrawingDeps {
 }
 
 const MIN_STEP = 1.5; // CSS pixels between two kept points; smaller moves add nothing
+const LIMIT_NOTICE = "This drawing has reached its size limit. Finish it, or undo part of it.";
 
 export function startDrawing(deps: DrawingDeps): Drawing {
   const layer = document.createElement("canvas");
@@ -55,6 +61,7 @@ export function startDrawing(deps: DrawingDeps): Drawing {
   let current: Point[] | null = null;
   let pointer: number | null = null;
   let saving = false;
+  let closed = false; // set when the drawing ends, so a save that finishes late does nothing
   let error = "";
   let frame = 0;
   let settle: { resolve(anchor: Anchor): void; reject(error: Error): void } | null = null;
@@ -100,13 +107,16 @@ export function startDrawing(deps: DrawingDeps): Drawing {
     repaint();
   }
 
-  function limitReached(stroke: Point[] | null): boolean {
-    if (!stroke) return false;
+  // Adds a point to a stroke unless that would pass a limit. The limits are the ones the server
+  // checks, so a drawing that is saved is always one the server accepts.
+  function addPoint(stroke: Point[], point: Point): boolean {
     if (stroke.length >= MAX_POINTS_PER_STROKE || points >= MAX_POINTS) {
-      error = "This drawing has reached its size limit. Finish it, or undo part of it.";
-      return true;
+      error = LIMIT_NOTICE;
+      return false;
     }
-    return false;
+    stroke.push(point);
+    points += 1;
+    return true;
   }
 
   function onDown(event: PointerEvent): void {
@@ -118,11 +128,12 @@ export function startDrawing(deps: DrawingDeps): Drawing {
       error = `A drawing has at most ${MAX_STROKES} strokes. Undo one, or finish.`;
       return notify();
     }
+    const stroke: Point[] = [];
+    if (!addPoint(stroke, pointAt(event))) return notify();
     pointer = event.pointerId;
     layer.setPointerCapture(event.pointerId);
-    current = [pointAt(event)];
-    strokes.push(current);
-    points += 1;
+    current = stroke;
+    strokes.push(stroke);
     error = "";
     notify();
   }
@@ -134,13 +145,11 @@ export function startDrawing(deps: DrawingDeps): Drawing {
     const samples = event.getCoalescedEvents?.() ?? [event];
     for (const sample of samples.length > 0 ? samples : [event]) {
       const stroke = current;
-      if (!stroke || limitReached(stroke)) break;
+      if (!stroke) break;
       const [x, y] = pointAt(sample);
       const last = stroke.at(-1);
       if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STEP) continue;
-      if (points >= MAX_POINTS) break;
-      stroke.push([x, y]);
-      points += 1;
+      if (!addPoint(stroke, [x, y])) break;
     }
     repaint();
   }
@@ -148,12 +157,11 @@ export function startDrawing(deps: DrawingDeps): Drawing {
   function onUp(event: PointerEvent): void {
     event.stopPropagation();
     if (event.pointerId !== pointer) return;
-    if (current && current.length > 0) {
-      const last = current.at(-1);
-      if (last) {
-        const [x, y] = pointAt(event);
-        if (x !== last[0] || y !== last[1]) current.push([x, y]);
-      }
+    const stroke = current;
+    const last = stroke?.at(-1);
+    if (stroke && last) {
+      const [x, y] = pointAt(event);
+      if (x !== last[0] || y !== last[1]) addPoint(stroke, [x, y]);
     }
     current = null;
     pointer = null;
@@ -176,6 +184,7 @@ export function startDrawing(deps: DrawingDeps): Drawing {
   window.addEventListener("resize", onResize);
 
   function cleanup(): void {
+    closed = true;
     layer.remove();
     window.removeEventListener("scroll", onScroll);
     window.removeEventListener("resize", onResize);
@@ -204,16 +213,27 @@ export function startDrawing(deps: DrawingDeps): Drawing {
     try {
       const drawn = captureDrawing(strokes, deps.root, hitAt);
       if (typeof drawn === "string") throw new Error(drawn);
+      // Checked before any picture is made or sent, so a drawing the server would refuse never
+      // reaches a round.
+      const problem = draftProblem(drawn);
+      if (problem) {
+        saving = false;
+        error = `${problem}. Undo part of the drawing, then press Done again.`;
+        return notify();
+      }
       const on = resolveElement(drawn.on, deps.root);
-      if (on.status !== "available")
+      if (on.status !== "available") {
         throw new Error("This part of the page cannot take a drawing.");
+      }
       const picture = await makePicture(drawn, on.element, deps.source);
       const file = await deps.upload(picture.png);
+      if (closed) return; // cancelled while the picture was saved
       const anchor = { ...drawn, picture: { file, source: picture.source } } as Anchor;
       saving = false;
       cleanup();
       settle?.resolve(anchor);
     } catch (err) {
+      if (closed) return;
       saving = false;
       error =
         err instanceof Error
@@ -224,6 +244,7 @@ export function startDrawing(deps: DrawingDeps): Drawing {
   }
 
   function cancelNow(): void {
+    if (closed) return;
     cleanup();
     settle?.reject(new Error("Drawing was cancelled."));
     deps.changed();

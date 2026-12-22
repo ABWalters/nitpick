@@ -1,7 +1,7 @@
 // Turns the ink of a drawing into an anchor: which element it is on, which elements it touches, and
 // the strokes in that element's own CSS pixels. Nothing here draws; the picture is made elsewhere.
 import type { Box, Ref } from "../../core/types.js";
-import { MAX_TOUCHES } from "../../core/drawing.js";
+import { MAX_TOUCHES, type DrawingDraft } from "../../core/drawing.js";
 import {
   captureElement,
   isExcluded,
@@ -12,15 +12,6 @@ import {
 
 // A point in document coordinates: CSS pixels from the top-left of the page. Scrolling does not move it.
 export type Point = [x: number, y: number];
-
-export interface DrawingDraft {
-  type: "drawing";
-  on: Ref;
-  size: [number, number];
-  viewport: [number, number];
-  strokes: [number, number][][];
-  touches: { ref: Ref; box: Box }[];
-}
 
 // Looks at every third point of a stroke, plus its last point. Enough to find what the ink touched.
 const SAMPLE_EVERY = 3;
