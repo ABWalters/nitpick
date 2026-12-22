@@ -1,0 +1,119 @@
+// Test helpers: a temporary state folder, the CLI as a child process, and raw HTTP requests.
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Config } from "../node/config.js";
+
+const CLI = fileURLToPath(new URL("../node/cli.js", import.meta.url));
+
+export const PAGE = `<!doctype html><html><head><title>Board</title></head>
+<body><h1>Board</h1></body></html>`;
+
+export interface Sandbox {
+  config: Config;
+  env: Record<string, string>;
+  htmlFile: string;
+}
+
+export async function sandbox(): Promise<Sandbox> {
+  const base = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir();
+  const dir = await mkdtemp(join(base, "nitpick-test-"));
+  const stateDir = join(dir, "state");
+  const socketPath = join(dir, "agent.sock");
+  const htmlFile = join(dir, "board.html");
+  await writeFile(htmlFile, PAGE);
+  return {
+    config: { port: 0, publicUrl: undefined, stateDir, socketPath },
+    env: { NITPICK_STATE_DIR: stateDir, NITPICK_SOCKET: socketPath },
+    htmlFile,
+  };
+}
+
+export interface Run {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export function cli(args: string[], env: Record<string, string>): Promise<Run> {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [CLI, ...args],
+      { env: { ...process.env, ...env } },
+      (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+        resolve({ code, stdout, stderr });
+      },
+    );
+  });
+}
+
+// A CLI command that is still running. `done` settles when it exits.
+export interface Running {
+  child: ChildProcess;
+  done: Promise<Run>;
+}
+
+export function startCli(args: string[], env: Record<string, string>): Running {
+  const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, ...env } });
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+  child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+  const done = new Promise<Run>((resolve) =>
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr })),
+  );
+  return { child, done };
+}
+
+export interface Http {
+  status: number;
+  body: string;
+}
+
+// A raw request to the loopback server. Headers can be set freely, including Host and Origin.
+export function http(
+  port: number,
+  method: string,
+  path: string,
+  payload: string | undefined,
+  headers: Record<string, string> = {},
+): Promise<Http> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: "127.0.0.1", port, path, method, headers },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => (body += chunk));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+export function sendRound(port: number, token: string, id: string, note: string): Promise<Http> {
+  return http(port, "POST", `/s/${token}/rounds`, JSON.stringify({ id, note }), {
+    "Content-Type": "application/json",
+  });
+}
+
+// The parts a test needs from `nitpick open` output.
+export function parseOpen(stdout: string): { id: string; token: string } {
+  const id = /nitpick wait (\S+)/.exec(stdout)?.[1];
+  const url = /Open in your browser: (\S+)/.exec(stdout)?.[1];
+  const token = url ? new URL(url).pathname.split("/")[2] : undefined;
+  if (!id || !token) throw new Error(`unexpected open output:\n${stdout}`);
+  return { id, token };
+}
+
+export function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
