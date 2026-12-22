@@ -1,26 +1,39 @@
-// Unsent work is kept in localStorage, one entry per session and revision, so it survives a
-// reload or a closed tab on the same device. Nothing here is sent anywhere.
+// Unsent work is kept in localStorage, one entry per session, so it survives a reload or a closed
+// tab on the same device, and every tab of the page shares it. Each item keeps the revision it was
+// written on. Nothing here is sent anywhere.
 import type { Answer, Post } from "../core/types.js";
 
+// A round taken from the drafts. A retry sends the same id, so the server stores it once.
 export interface Outbox {
-  id: string; // the round id; a retry sends the same id, so the server stores it once
+  id: string;
+  revision: number;
   posts: Post[];
   answers: Answer[];
 }
 
-export interface Local {
-  posts: Post[]; // unsent comments, replies and resolves
-  answers: Record<string, { chosen: string[]; text?: string }>; // current answer of each question
-  sent: Record<string, string>; // per question: the answer key that the server last received
-  outbox?: Outbox; // a round being sent, until the server confirms it
+export interface Queued {
+  revision: number;
+  post: Post; // a comment, reply or resolve that has not been sent yet
 }
 
-export function storageKey(session: string, revision: number): string {
-  return `nitpick:${session}:${revision}`;
+// The current answer to a question, with the revision it was given on.
+export interface Saved extends Answer {
+  revision: number;
+}
+
+export interface Local {
+  posts: Queued[];
+  answers: Record<string, Saved>; // the current answer of each question, by name
+  sent: Record<string, string>; // per question: the answer key the server last received
+  outbox: Outbox[]; // rounds taken from the drafts and not yet confirmed, oldest first
+}
+
+export function storageKey(session: string): string {
+  return `nitpick:${session}`;
 }
 
 export function loadLocal(key: string): Local {
-  const empty: Local = { posts: [], answers: {}, sent: {} };
+  const empty: Local = { posts: [], answers: {}, sent: {}, outbox: [] };
   try {
     const raw = localStorage.getItem(key);
     if (raw === null) return empty;
@@ -29,7 +42,7 @@ export function loadLocal(key: string): Local {
       posts: Array.isArray(value.posts) ? value.posts : [],
       answers: value.answers ?? {},
       sent: value.sent ?? {},
-      ...(value.outbox ? { outbox: value.outbox } : {}),
+      outbox: Array.isArray(value.outbox) ? value.outbox : [],
     };
   } catch {
     return empty;

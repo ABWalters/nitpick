@@ -3,6 +3,8 @@
 import type { Answer, Option } from "../core/types.js";
 
 const ASK = "[data-nitpick-ask]";
+// The longest prompt or option label the server accepts. Longer text is cut, so Send is not refused.
+const MAX_TEXT = 500;
 
 export interface Chosen {
   chosen: string[]; // option values
@@ -49,9 +51,9 @@ export function applyAnswer(element: Element, value: Chosen): void {
   if (field) field.value = value.text ?? "";
 }
 
-// The part of an answer that matters to the server: which options and what text.
-export function answerKey(answer: Chosen): string {
-  return JSON.stringify([[...answer.chosen].sort(), answer.text ?? ""]);
+// The part of an answer that matters to the server: the revision, which options and what text.
+export function answerKey(revision: number, answer: Chosen): string {
+  return JSON.stringify([revision, [...answer.chosen].sort(), answer.text ?? ""]);
 }
 
 export function chosenOf(answer: Answer): Chosen {
@@ -69,11 +71,11 @@ function textField(element: Element): HTMLTextAreaElement | HTMLInputElement | n
 
 function optionLabel(input: HTMLInputElement): string {
   const label = input.labels?.[0]?.textContent ?? input.getAttribute("aria-label") ?? input.value;
-  return label.replace(/\s+/g, " ").trim() || input.value;
+  return (label.replace(/\s+/g, " ").trim() || input.value).slice(0, MAX_TEXT);
 }
 
 function promptOf(element: Element, ask: string): string {
   const legend =
     element.querySelector(":scope > legend")?.textContent ?? element.getAttribute("aria-label");
-  return (legend ?? ask).replace(/\s+/g, " ").trim() || ask;
+  return ((legend ?? ask).replace(/\s+/g, " ").trim() || ask).slice(0, MAX_TEXT);
 }

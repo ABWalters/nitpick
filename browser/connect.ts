@@ -15,7 +15,14 @@ import { flashRect } from "./host.js";
 import { resolveAnchor } from "./locate.js";
 import { pickElement, type Pick } from "./pick.js";
 import { endpoints, fetchSession, postRound, type Endpoints } from "./net.js";
-import { loadLocal, saveLocal, storageKey, type Local } from "./storage.js";
+import {
+  loadLocal,
+  saveLocal,
+  storageKey,
+  type Local,
+  type Outbox,
+  type Saved,
+} from "./storage.js";
 
 export type AnchorState = "here" | "elsewhere" | "missing" | "ambiguous" | "unsupported";
 
@@ -27,6 +34,7 @@ export interface DraftView {
   id: string;
   action: "comment" | "reply" | "resolve";
   thread: string;
+  revision: number; // the page version the draft was written on
   sending: boolean; // part of a round that is being sent, or was not confirmed yet
   kind?: Kind;
   anchor?: Anchor;
@@ -36,6 +44,7 @@ export interface DraftView {
 export interface AskView {
   ask: string;
   prompt: string;
+  revision: number; // the page version the answer was given on
   chosen: string[]; // option labels
   answered: boolean;
   unsent: boolean;
@@ -53,7 +62,7 @@ export interface Snapshot {
   threads: ThreadView[];
   drafts: DraftView[];
   asks: AskView[];
-  unsent: number; // drafts plus changed answers
+  unsent: number; // drafts plus answers not sent yet
   send: { state: "idle" | "sending" | "failed"; error?: string };
   rounds: { sent: number; read: number }; // rounds the server has, and how many the agent confirmed
   picking: boolean;
@@ -82,6 +91,7 @@ export interface Nitpick {
 
 const KINDS: Kind[] = ["question", "change", "note"];
 const NO_SELECTION = "Select some text on the page first.";
+const NOT_CONFIRMED = "This round was not confirmed. Press Send to retry.";
 
 let current: Nitpick | null = null;
 
@@ -96,24 +106,32 @@ export function connect(): Nitpick {
 }
 
 function create(ends: Endpoints): Nitpick {
-  const key = storageKey(ends.session, ends.revision);
-  const local: Local = loadLocal(key);
+  const key = storageKey(ends.session);
+  let local: Local = loadLocal(key);
   let server: Session | null = null;
   let online = false;
   let picker: Pick | null = null;
   let selection: Anchor | null = null;
   let lastSelection: Anchor | null = null;
   let inFlight: Promise<SendResult> | null = null;
-  let sendState: Snapshot["send"] = local.outbox
-    ? { state: "failed", error: "This round was not confirmed. Press Send to retry." }
-    : { state: "idle" };
+  let sending = false;
+  let sendError: string | null = null;
   const listeners = new Set<() => void>();
 
   restoreAnswers();
   let snapshot: Snapshot = build();
 
-  function save(): void {
-    saveLocal(key, local);
+  // Every change reads the stored state first, so a change made in another tab is kept.
+  function fresh(): Local {
+    local = loadLocal(key);
+    return local;
+  }
+
+  function mutate(change: (l: Local) => void): void {
+    const next = fresh();
+    change(next);
+    saveLocal(key, next);
+    emit();
   }
 
   function emit(): void {
@@ -126,14 +144,8 @@ function create(ends: Endpoints): Nitpick {
     const views = server
       ? threadsOf(server).map((t) => ({ ...t, anchorState: anchorStateOf(t) }))
       : [];
-    const asks = readAsks().map((answer) => ({
-      ask: answer.ask,
-      prompt: answer.prompt,
-      chosen: answer.chosen.map((o) => o.label),
-      answered: answer.chosen.length > 0 || Boolean(answer.text),
-      unsent: isChanged(answer),
-    }));
-    const drafts = draftViews();
+    const unsent = unsentSet(local);
+    const drafts = draftViews(local);
     return {
       page: {
         id: ends.session,
@@ -145,13 +157,19 @@ function create(ends: Endpoints): Nitpick {
       },
       threads: views,
       drafts,
-      asks,
-      unsent: drafts.length + changedAnswers().length,
-      send: sendState,
+      asks: askViews(local, unsent),
+      unsent: drafts.length + unsent.size,
+      send: sendStatus(),
       rounds: { sent: server ? rounds(server).length : 0, read: server?.ackedThrough ?? 0 },
       picking: picker !== null,
       selection,
     };
+  }
+
+  function sendStatus(): Snapshot["send"] {
+    if (sending) return { state: "sending" };
+    if (local.outbox.length > 0) return { state: "failed", error: sendError ?? NOT_CONFIRMED };
+    return { state: "idle" };
   }
 
   function anchorStateOf(thread: Thread): AnchorState {
@@ -161,13 +179,15 @@ function create(ends: Endpoints): Nitpick {
     return found.status === "available" ? "here" : found.status;
   }
 
-  function draftViews(): DraftView[] {
-    const toView = (post: Post, sending: boolean): DraftView => {
+  // Drafts from every revision: rounds not confirmed first, then comments not sent yet.
+  function draftViews(l: Local): DraftView[] {
+    const toView = (post: Post, revision: number, sending: boolean): DraftView => {
       if (post.do === "start") {
         return {
           id: post.id,
           action: "comment",
           thread: post.thread,
+          revision,
           sending,
           kind: post.kind,
           anchor: post.anchor,
@@ -175,42 +195,76 @@ function create(ends: Endpoints): Nitpick {
         };
       }
       if (post.do === "add") {
-        return { id: post.id, action: "reply", thread: post.thread, sending, body: post.body };
+        return {
+          id: post.id,
+          action: "reply",
+          thread: post.thread,
+          revision,
+          sending,
+          body: post.body,
+        };
       }
-      return { id: post.id, action: "resolve", thread: post.thread, sending };
+      return { id: post.id, action: "resolve", thread: post.thread, revision, sending };
     };
     return [
-      ...(local.outbox?.posts ?? []).map((post) => toView(post, true)),
-      ...local.posts.map((post) => toView(post, false)),
+      ...l.outbox.flatMap((o) => o.posts.map((post) => toView(post, o.revision, true))),
+      ...l.posts.map((q) => toView(q.post, q.revision, false)),
     ];
   }
 
-  // Questions are read from the form. Restoring a saved answer fills only a form that is still blank.
+  // Each question on this page shows the answer given on this page, or blank when none was given
+  // here. A question answered on another version is listed too, so nothing unsent is hidden.
+  function askViews(l: Local, unsent: Set<string>): AskView[] {
+    const view = (answer: Answer, revision: number): AskView => ({
+      ask: answer.ask,
+      prompt: answer.prompt,
+      revision,
+      chosen: answer.chosen.map((o) => o.label),
+      answered: answer.chosen.length > 0 || Boolean(answer.text),
+      unsent: unsent.has(`${revision}:${answer.ask}`),
+    });
+    const onPage = askElements().map((element) => {
+      const now = readAnswer(element);
+      const saved = l.answers[now.ask];
+      const given = saved && saved.revision === ends.revision ? saved : undefined;
+      return view(given ?? { ...now, chosen: [], text: undefined }, ends.revision);
+    });
+    const elsewhere = Object.values(l.answers)
+      .filter((saved) => saved.revision !== ends.revision)
+      .map((saved) => view(saved, saved.revision));
+    return [...onPage, ...elsewhere];
+  }
+
+  // Questions are read from the form. A saved answer from this version is put back on every load,
+  // over whatever the form shows by default.
   function restoreAnswers(): void {
     for (const element of askElements()) {
       const name = element.getAttribute("data-nitpick-ask") ?? "";
       const saved = local.answers[name];
-      const now = readAnswer(element);
-      if (saved && now.chosen.length === 0 && !now.text) applyAnswer(element, saved);
+      if (saved && saved.revision === ends.revision) applyAnswer(element, chosenOf(saved));
     }
   }
 
-  function persistAnswers(): void {
-    for (const answer of readAsks()) local.answers[answer.ask] = chosenOf(answer);
-    save();
+  // Records the answer the reviewer gave. Only a click, a change or typing counts, so a default
+  // choice that nobody touched is never sent.
+  function recordAnswer(element: Element): void {
+    const answer = readAnswer(element);
+    mutate((l) => {
+      l.answers[answer.ask] = { ...answer, revision: ends.revision };
+    });
   }
 
-  function readAsks(): Answer[] {
-    return askElements().map((element) => readAnswer(element));
+  // Answers that are not sent yet: changed since the last confirmed round, or in a round not
+  // confirmed yet. The key is the revision plus the answer, so a change on any version counts.
+  function unsentList(l: Local): Array<{ revision: number; answer: Answer }> {
+    return [
+      ...l.outbox.flatMap((o) => o.answers.map((answer) => ({ revision: o.revision, answer }))),
+      ...changedAnswers(l).map(({ revision, ...answer }) => ({ revision, answer })),
+    ];
   }
 
-  function isChanged(answer: Answer): boolean {
-    const sent = local.sent[answer.ask] ?? answerKey({ chosen: [] });
-    return answerKey(chosenOf(answer)) !== sent;
-  }
-
-  function changedAnswers(): Answer[] {
-    return readAsks().filter(isChanged);
+  function unsentSet(l: Local): Set<string> {
+    return new Set(unsentList(l).map((u) => `${u.revision}:${u.answer.ask}`));
   }
 
   function readSelection(): Anchor | string {
@@ -232,10 +286,8 @@ function create(ends: Endpoints): Nitpick {
 
   function onAskEvent(event: Event): void {
     const target = event.target;
-    if (target instanceof Element && target.closest("[data-nitpick-ask]")) {
-      persistAnswers();
-      emit();
-    }
+    const element = target instanceof Element ? target.closest("[data-nitpick-ask]") : null;
+    if (element) recordAnswer(element);
   }
 
   // Checks the server. Listeners hear about it only when the session or reachability changed,
@@ -256,54 +308,86 @@ function create(ends: Endpoints): Nitpick {
   }
 
   function queue(post: Post): void {
-    local.posts.push(post);
-    save();
-    emit();
+    mutate((l) => {
+      l.posts.push({ revision: ends.revision, post });
+    });
+  }
+
+  // Takes every unsent comment and changed answer, one round per revision, oldest revision first.
+  // A retry sends the same round id, so the server stores a round once.
+  function planRounds(l: Local): void {
+    const byRevision = new Map<number, Outbox>();
+    const roundFor = (revision: number): Outbox => {
+      let round = byRevision.get(revision);
+      if (!round) {
+        round = { id: newId(), revision, posts: [], answers: [] };
+        byRevision.set(revision, round);
+      }
+      return round;
+    };
+    for (const queued of l.posts) roundFor(queued.revision).posts.push(queued.post);
+    for (const saved of changedAnswers(l)) {
+      const { revision, ...answer } = saved;
+      roundFor(revision).answers.push(answer);
+      // Marked as sent now, so the same answer is not taken into a second round while this one waits.
+      l.sent[saved.ask] = sentKeyOf(saved);
+    }
+    l.posts = [];
+    const planned = [...byRevision.values()].sort((a, b) => a.revision - b.revision);
+    l.outbox.push(...planned);
   }
 
   async function doSend(): Promise<SendResult> {
-    if (!local.outbox) {
-      const answers = changedAnswers();
-      if (local.posts.length === 0 && answers.length === 0) {
-        return { ok: false, error: "There is nothing to send yet." };
-      }
-      local.outbox = { id: newId(), posts: local.posts, answers };
-      local.posts = [];
-    }
-    const outbox = local.outbox;
-    save();
-    sendState = { state: "sending" };
+    mutate(planRounds);
+    if (fresh().outbox.length === 0) return { ok: false, error: "There is nothing to send yet." };
+    sending = true;
+    sendError = null;
     emit();
-    const outcome = await postRound(ends, {
-      id: outbox.id,
-      revision: ends.revision,
-      posts: outbox.posts,
-      answers: outbox.answers,
-    });
-    if (!outcome.ok) {
-      sendState = { state: "failed", error: outcome.error };
-      save();
+    let round = 0;
+    try {
+      // Rounds not confirmed yet go first, then the rest. Stops at the first failure.
+      for (let next = fresh().outbox[0]; next; next = fresh().outbox[0]) {
+        const outcome = await postRound(ends, {
+          id: next.id,
+          revision: next.revision,
+          posts: next.posts,
+          answers: next.answers,
+        });
+        if (!outcome.ok) {
+          sendError = outcome.error;
+          return { ok: false, error: outcome.error };
+        }
+        round = outcome.round;
+        const sentId = next.id;
+        mutate((l) => {
+          l.outbox = l.outbox.filter((o) => o.id !== sentId);
+        });
+      }
+    } finally {
+      sending = false;
       emit();
-      return { ok: false, error: outcome.error };
     }
-    for (const answer of outbox.answers) local.sent[answer.ask] = answerKey(chosenOf(answer));
-    delete local.outbox;
-    save();
-    sendState = { state: "idle" };
     await refresh();
-    return { ok: true, round: outcome.round };
+    return { ok: true, round };
   }
 
   function copyText(): string {
-    const drafts = [...(local.outbox?.posts ?? []), ...local.posts];
-    const answers = changedAnswers();
-    if (drafts.length > 0 || answers.length > 0) {
-      const lines = [`Feedback on version ${ends.revision}, not sent yet:`];
-      for (const post of drafts) lines.push(`- ${postLine(post)}`);
-      for (const answer of answers) {
+    const l = fresh();
+    const posts = [
+      ...l.outbox.flatMap((o) => o.posts.map((post) => ({ revision: o.revision, post }))),
+      ...l.posts,
+    ];
+    const answers = unsentList(l);
+    if (posts.length > 0 || answers.length > 0) {
+      const lines = [`Feedback, not sent yet:`];
+      for (const { revision, post } of posts)
+        lines.push(`- on version ${revision}: ${postLine(post)}`);
+      for (const { revision, answer } of answers) {
         const chosen = answer.chosen.map((o) => o.label).join(", ") || "no option";
         const text = answer.text ? `; text: ${JSON.stringify(answer.text)}` : "";
-        lines.push(`- Answer to ${JSON.stringify(answer.prompt)}: ${chosen}${text}`);
+        lines.push(
+          `- Answer to ${JSON.stringify(answer.prompt)} on version ${revision}: ${chosen}${text}`,
+        );
       }
       return lines.join("\n");
     }
@@ -382,17 +466,16 @@ function create(ends: Endpoints): Nitpick {
     },
 
     drop(post) {
-      local.posts = local.posts.filter((p) => p.id !== post);
-      save();
-      emit();
+      mutate((l) => {
+        l.posts = l.posts.filter((q) => q.post.id !== post);
+      });
     },
 
     answer(ask, chosen, text) {
       const element = askElement(ask);
       if (!element) throw new Error(`There is no question named ${ask} on this page.`);
       applyAnswer(element, text === undefined ? { chosen } : { chosen, text });
-      persistAnswers();
-      emit();
+      recordAnswer(element);
     },
 
     reveal(thread) {
@@ -412,12 +495,17 @@ function create(ends: Endpoints): Nitpick {
     },
 
     unsend() {
-      if (!local.outbox) return;
-      local.posts = [...local.outbox.posts, ...local.posts];
-      delete local.outbox;
-      sendState = { state: "idle" };
-      save();
-      emit();
+      if (fresh().outbox.length === 0) return;
+      sendError = null;
+      mutate((l) => {
+        // Rounds not confirmed go back to the drafts, ahead of anything written since.
+        const posts = l.outbox.flatMap((o) =>
+          o.posts.map((post) => ({ revision: o.revision, post })),
+        );
+        for (const o of l.outbox) for (const a of o.answers) delete l.sent[a.ask];
+        l.posts = [...posts, ...l.posts];
+        l.outbox = [];
+      });
     },
 
     async copy() {
@@ -446,9 +534,16 @@ function create(ends: Endpoints): Nitpick {
     },
   };
 
+  // The same page open in another tab changes the stored state. Take it over and redraw.
+  window.addEventListener("storage", (event) => {
+    if (event.key !== key) return;
+    local = loadLocal(key);
+    emit();
+  });
   document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("change", onAskEvent, true);
   document.addEventListener("input", onAskEvent, true);
+  document.addEventListener("click", onAskEvent, true);
   window.addEventListener("focus", () => void refresh());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void refresh();
@@ -458,6 +553,20 @@ function create(ends: Endpoints): Nitpick {
   }, 10_000);
   void refresh();
   return api;
+}
+
+// The answer key the server last received. A blank answer has the empty key.
+function sentKeyOf(saved: Saved): string {
+  return isBlank(saved) ? "" : answerKey(saved.revision, chosenOf(saved));
+}
+
+function isBlank(answer: Answer): boolean {
+  return answer.chosen.length === 0 && !answer.text;
+}
+
+// Answers whose current value differs from what was last sent.
+function changedAnswers(l: Local): Saved[] {
+  return Object.values(l.answers).filter((saved) => sentKeyOf(saved) !== (l.sent[saved.ask] ?? ""));
 }
 
 function newId(): string {

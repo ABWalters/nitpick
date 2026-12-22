@@ -24,8 +24,12 @@ export function pickElement(): Pick {
     };
   });
 
+  // The page's own controls (data-nitpick-exclude) keep their clicks while picking.
+  const isOwnControl = (element: Element | null) =>
+    element?.closest("[data-nitpick-exclude]") != null;
+
   const showOver = (element: Element | null) => {
-    if (!element) {
+    if (!element || isOwnControl(element)) {
       box.hidden = true;
       return;
     }
@@ -44,6 +48,8 @@ export function pickElement(): Pick {
 
   const onClick = (event: MouseEvent) => {
     if (fromUi(event)) return; // the toolbar's own buttons
+    const clicked = event.target instanceof Element ? event.target : null;
+    if (isOwnControl(clicked)) return; // the page's own buttons and fields work as usual
     event.preventDefault();
     event.stopPropagation();
     const target = event.target instanceof Element ? event.target : null;
