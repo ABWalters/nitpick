@@ -139,10 +139,8 @@ export async function picture(ctx: Context, token: string, file: string): Promis
 // Stores a Send from the page. A round id already stored changes nothing.
 export async function sendRound(ctx: Context, token: string, entry: RoundEntry): Promise<Sent> {
   const stored = requireToken(ctx, token);
-  const result = accept(stored.session, entry);
-  if (!result.ok) throw new ServiceError(400, result.error);
-  const { session, round, duplicate } = result.value;
-  if (duplicate) return { round: round.n, duplicate: true };
+  // The pictures are checked first, because that waits on the disk. Nothing below awaits before the
+  // commit, so no reply, ack or other round can change the session in between and be overwritten.
   for (const post of entry.posts) {
     if (post.do !== "start" || post.anchor.type !== "drawing") continue;
     const file = post.anchor.picture.file;
@@ -150,6 +148,10 @@ export async function sendRound(ctx: Context, token: string, entry: RoundEntry):
       throw new ServiceError(400, `the picture ${file} was not saved; save the drawing again`);
     }
   }
+  const result = accept(stored.session, entry);
+  if (!result.ok) throw new ServiceError(400, result.error);
+  const { session, round, duplicate } = result.value;
+  if (duplicate) return { round: round.n, duplicate: true };
   await ctx.store.commit(stored, session);
   ctx.hub.notify(session.id);
   return { round: round.n, duplicate: false };
