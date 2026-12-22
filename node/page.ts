@@ -8,7 +8,7 @@ export function titleOf(html: string): string {
 
 // Adds the toolbar script just before </body>. The page file on disk is never changed.
 export function injectScript(html: string, src: string): string {
-  const tag = `<script src="${src}" defer></script>`;
+  const tag = `<script type="module" src="${src}"></script>`;
   const at = html.search(/<\/body\s*>/i);
   return at === -1 ? `${html}\n${tag}` : `${html.slice(0, at)}${tag}${html.slice(at)}`;
 }

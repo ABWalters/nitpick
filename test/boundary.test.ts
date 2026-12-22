@@ -93,7 +93,7 @@ test("a restart keeps unread rounds and the page link", async () => {
     assert.match(read.stdout, /kept note/);
     const page = await http(server.port, "GET", `/s/${token}/`, undefined);
     assert.equal(page.status, 200);
-    assert.match(page.body, /<script src="\/nitpick\.js" defer><\/script>/);
+    assert.match(page.body, /<script type="module" src="\/nitpick\.js"><\/script>/);
   } finally {
     await server.close();
   }
