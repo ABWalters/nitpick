@@ -1,5 +1,11 @@
-# Example systemd user unit. Copy it to ~/.config/systemd/user/nitpick.service, then adjust the
-# paths and the public address. Not installed by this repo.
+# Example systemd user unit. Copy it to ~/.config/systemd/user/nitpick.service, then run
+# `nitpick setup` once. The address and port come from that setup file, so this unit sets none.
+# Not installed by this repo.
+#
+# Commands start the server on their own. This unit keeps it running from login on, so review links
+# still answer when no agent is running. A command that replaces an older server stops this one
+# cleanly, and systemd does not restart a clean stop. Run `systemctl --user restart nitpick.service`
+# afterwards to hand the server back to the unit.
 #
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now nitpick.service
@@ -9,12 +15,9 @@ Description=nitpick page server
 After=network-online.target
 
 [Service]
-# Replace with the checkout location and the Node 24+ binary on this machine.
-ExecStart=/usr/bin/node %h/nitpick/dist/node/cli.js serve
+# Replace with the output of `command -v nitpick`.
+ExecStart=/replace/with/path/to/nitpick serve
 Restart=on-failure
-# The public origin that browsers use, for example the HTTPS address of a reverse proxy.
-Environment=NITPICK_PUBLIC_URL=https://replace-me.example
-Environment=NITPICK_PORT=8787
 
 [Install]
 WantedBy=default.target

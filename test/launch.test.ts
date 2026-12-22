@@ -1,10 +1,15 @@
 // The background server: a command starts it when none runs, concurrent commands share one, `stop`
-// ends it, an older server is replaced, and a taken port is reported with the log.
+// ends it, an older server is replaced with its port and address kept, a dropped request is
+// retried, a stale start lock is cleared, and one state folder never has two servers.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:net";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { startServer } from "../node/server.js";
 import { VERSION } from "../node/version.js";
-import { cli, parseOpen, sandbox } from "./support.js";
+import { cli, http, parseOpen, sandbox } from "./support.js";
 
 test("a command starts the server when none runs, and later commands reuse it", async () => {
   const box = await sandbox();
@@ -41,20 +46,68 @@ test("stop ends the server, and the next command starts a new one", async () => 
   assert.match(again.stderr, /started the server/);
 });
 
-test("a server from an older version is stopped and replaced", async () => {
+test("a server from an older version is replaced, keeping its port and public address", async () => {
   const box = await sandbox();
-  const old = await fakeOldServer(box.config.socketPath, "0.2.0");
+  const port = await freePort();
+  const old = await fakeServer(box.config.socketPath, {
+    version: "0.2.0",
+    port,
+    publicUrl: "https://kept.example.test",
+  });
   try {
-    const run = await cli(["pending"], box.env);
+    const run = await cli(["open", box.htmlFile], box.env);
     assert.equal(run.code, 0, run.stderr);
     assert.match(
       run.stderr,
       new RegExp(`the server was version 0.2.0; restarting it as ${VERSION}`),
     );
+    assert.match(run.stdout, /Open in your browser: https:\/\/kept\.example\.test\/s\//);
+
+    // The new server listens on the old port, so the saved links keep working.
+    const answer = await http(port, "GET", "/", undefined, { Host: "kept.example.test" });
+    assert.notEqual(answer.status, 0);
+  } finally {
+    old.close();
+  }
+});
+
+test("a request that the old server drops is retried, not taken as a failure", async () => {
+  const box = await sandbox();
+  const old = await fakeServer(box.config.socketPath, { version: VERSION, dropFirst: true });
+  try {
+    const run = await cli(["pending"], box.env);
+    assert.equal(run.code, 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /restarting|started the server/);
     assert.match(run.stdout, /No sessions have unconfirmed rounds/);
   } finally {
-    // Closing the stand-in removes its socket file. The file of the new server must stay.
     old.close();
+  }
+});
+
+test("a start lock left by a dead process does not block the next command", async () => {
+  const box = await sandbox();
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid ?? 0;
+  assert.ok(dead > 0);
+  await mkdir(box.config.stateDir, { recursive: true });
+  await writeFile(join(box.config.stateDir, "start.lock"), `${dead}\n`);
+
+  const started = Date.now();
+  const run = await cli(["pending"], box.env);
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stderr, /started the server/);
+  assert.ok(Date.now() - started < 8000, "the command waited for the stale lock");
+});
+
+test("a second server cannot use a state folder that a running server holds", async () => {
+  const box = await sandbox();
+  const running = await startServer(box.config);
+  try {
+    const other = join(dirname(box.config.socketPath), "other.sock");
+    const run = await cli(["serve"], { ...box.env, NITPICK_SOCKET: other });
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, /another nitpick server is using the state folder/);
+  } finally {
+    await running.close();
   }
 });
 
@@ -74,9 +127,25 @@ test("a port that another program holds is reported, with the server log", async
   }
 });
 
-// A stand-in for a server from an older version. It answers `status` with that version and stops
-// when asked, so the test can check that the command replaces it.
-function fakeOldServer(socketPath: string, version: string): Promise<Server> {
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
+interface FakeOptions {
+  version: string;
+  port?: number;
+  publicUrl?: string;
+  dropFirst?: boolean; // closes the first request without an answer
+}
+
+// A stand-in for a server. It answers `status` with the given version and settings, answers any
+// other command with an empty list, and stops when asked. It is not the real server.
+function fakeServer(socketPath: string, options: FakeOptions): Promise<Server> {
+  let dropped = !options.dropFirst;
   const server = createServer((socket) => {
     socket.setEncoding("utf8");
     let buffer = "";
@@ -85,9 +154,23 @@ function fakeOldServer(socketPath: string, version: string): Promise<Server> {
       buffer += chunk;
       if (!buffer.includes("\n")) return;
       const { cmd } = JSON.parse(buffer) as { cmd: string };
-      if (cmd === "status") socket.end(`${JSON.stringify({ ok: true, version })}\n`);
-      else if (cmd === "stop")
+      if (cmd === "status" && !dropped) {
+        dropped = true;
+        socket.destroy();
+      } else if (cmd === "status") {
+        socket.end(
+          `${JSON.stringify({
+            ok: true,
+            version: options.version,
+            port: options.port,
+            publicUrl: options.publicUrl ?? null,
+          })}\n`,
+        );
+      } else if (cmd === "stop") {
         socket.end(`${JSON.stringify({ ok: true })}\n`, () => server.close());
+      } else {
+        socket.end(`${JSON.stringify({ ok: true, sessions: [] })}\n`);
+      }
     });
   });
   return new Promise((resolve) => server.listen(socketPath, () => resolve(server)));

@@ -1,7 +1,7 @@
 // Test helpers: a temporary state folder, the CLI as a child process, and raw HTTP requests.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +142,31 @@ export function parseOpen(stdout: string): { id: string; token: string } {
   const token = url ? new URL(url).pathname.split("/")[2] : undefined;
   if (!id || !token) throw new Error(`unexpected open output:\n${stdout}`);
   return { id, token };
+}
+
+// A stand-in for the tailscale command in a folder of its own. Its status is fixed, and every call
+// is logged, so a test can see whether `tailscale serve` was run and with which arguments.
+export async function fakeTailscale(
+  dir: string,
+  serveStatus: object,
+  dnsName = "box.example.test.",
+): Promise<{ env: Record<string, string>; log: string }> {
+  const bin = join(dir, "bin");
+  const statusFile = join(dir, "serve-status.json");
+  const log = join(dir, "tailscale.log");
+  await mkdir(bin, { recursive: true });
+  await writeFile(statusFile, JSON.stringify(serveStatus));
+  await writeFile(
+    join(bin, "tailscale"),
+    `#!/bin/sh
+echo "$*" >> "${log}"
+if [ "$1" = status ]; then echo '{"Self":{"DNSName":"${dnsName}"}}'; exit 0; fi
+if [ "$1" = serve ] && [ "$2" = status ]; then cat "${statusFile}"; exit 0; fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  return { env: { PATH: `${bin}:${process.env.PATH ?? ""}` }, log };
 }
 
 export function delay(ms: number): Promise<void> {

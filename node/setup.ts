@@ -11,6 +11,7 @@ import {
   parsePort,
   readSettings,
   writeSettings,
+  type Config,
   type Settings,
 } from "./config.js";
 import { probe } from "./launch.js";
@@ -27,7 +28,6 @@ export async function setup(env: Record<string, string | undefined>, options: Se
   }
   const path = configFilePath(env);
   const saved = readSettings(path);
-  const config = loadConfig(env);
   const settings: Settings = { port: saved.port ?? DEFAULT_PORT, publicUrl: saved.publicUrl };
   const asked = options.url === undefined && !options.clearUrl && options.port === undefined;
   let rl: Interface | undefined;
@@ -51,19 +51,20 @@ export async function setup(env: Record<string, string | undefined>, options: Se
 
   try {
     await writeSettings(path, settings);
+    // The settings the server will really use, with any environment variables applied.
+    const effective = loadConfig(env);
     console.log(`Saved to ${path}:`);
     console.log(`  address: ${settings.publicUrl ?? "none (this computer only)"}`);
     console.log(`  port: ${settings.port}`);
     for (const name of ["NITPICK_PUBLIC_URL", "NITPICK_PORT"]) {
       if (env[name]) console.log(`Note: ${name} is set here, so it overrides the saved value.`);
     }
-    const running = await probe(config.socketPath).catch(() => undefined);
+    const running = await probe(effective.socketPath).catch(() => undefined);
     if (running) {
       console.log("A nitpick server is running with the old settings. Run `nitpick stop`;");
       console.log("the next command starts it again with the new ones.");
     }
-    if (rl) await offerTailscale(rl, settings);
-    else if (settings.publicUrl) await tailscaleHint(settings);
+    await tailscaleStep(effective, rl);
   } finally {
     rl?.close();
   }
@@ -92,22 +93,89 @@ async function askPort(rl: Interface, current: number): Promise<number> {
   return answer === "" ? current : portOf(answer);
 }
 
-// Offers `tailscale serve` for an address that is this computer's tailnet name. It runs only after
-// a yes, and the command is shown first.
-async function offerTailscale(rl: Interface, settings: Settings): Promise<void> {
+// What Tailscale should do for the saved address, if anything.
+export type TailscalePlan =
+  | { kind: "off" } // the address is not this computer's tailnet name, or there is none
+  | { kind: "set"; address: string } // Tailscale already forwards this address to this server
+  | { kind: "ready"; address: string; args: string[] } // nothing there yet; this command adds it
+  | { kind: "taken"; message: string } // another mapping uses the address; left alone
+  | { kind: "unknown"; message: string }; // the state could not be read; left alone
+
+// Reads `tailscale serve status --json` and plans one mapping. It never changes anything itself.
+export async function planTailscale(config: Config): Promise<TailscalePlan> {
+  if (!config.publicUrl) return { kind: "off" };
+  const url = new URL(config.publicUrl);
   const tailnet = await tailscaleName();
-  if (!tailnet || !settings.publicUrl || new URL(settings.publicUrl).hostname !== tailnet) return;
-  const args = serveArgs(settings.port ?? DEFAULT_PORT);
+  if (!tailnet || url.hostname !== tailnet) return { kind: "off" };
+
+  const address = config.publicUrl;
+  if (config.port === 0) {
+    return {
+      kind: "unknown",
+      message:
+        "The page server uses a random port (0), so Tailscale cannot forward to it. " +
+        "Set a fixed port with: nitpick setup --port <number>",
+    };
+  }
+  const https = url.protocol === "https:";
+  const port = Number(url.port || (https ? 443 : 80));
+  const target = `http://127.0.0.1:${config.port}`;
+
+  let status: ServeStatus;
+  try {
+    status = (await tailscaleJson(["serve", "status", "--json"])) as ServeStatus;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    return { kind: "unknown", message: `Could not read tailscale serve status: ${why}` };
+  }
+  const web = status.Web?.[`${tailnet}:${port}`];
+  if (web) {
+    const proxy = web.Handlers?.["/"]?.Proxy;
+    if (proxy === target) return { kind: "set", address };
+    return {
+      kind: "taken",
+      message:
+        `Tailscale already serves ${address} for ${proxy ?? "something else"}. ` +
+        "Not replacing it. Look at it with: tailscale serve status",
+    };
+  }
+  if (status.TCP?.[String(port)]) {
+    return {
+      kind: "taken",
+      message: `Tailscale already has a TCP service on port ${port}. Not replacing it.`,
+    };
+  }
+  const flag = https ? "--https" : "--http";
+  return { kind: "ready", address, args: ["serve", "--bg", `${flag}=${port}`, target] };
+}
+
+// Shows the plan. With a terminal it asks before it runs `tailscale serve`.
+async function tailscaleStep(config: Config, rl: Interface | undefined): Promise<void> {
+  const plan = await planTailscale(config);
+  if (plan.kind === "off") return;
   console.log("");
-  console.log("Tailscale can make the page server reachable at that address. The command is:");
-  console.log(`  tailscale ${args.join(" ")}`);
+  if (plan.kind === "set") {
+    console.log(`Tailscale already serves ${plan.address} with this server. Nothing to do.`);
+    return;
+  }
+  if (plan.kind === "taken" || plan.kind === "unknown") {
+    console.log(plan.message);
+    console.log("Tailscale was not changed.");
+    return;
+  }
+  console.log(`Tailscale can serve this server at ${plan.address}. The command is:`);
+  console.log(`  tailscale ${plan.args.join(" ")}`);
+  if (!rl) {
+    console.log("Not run. Run it yourself when you are ready.");
+    return;
+  }
   const answer = (await rl.question("Run it now? [y/N] ")).trim().toLowerCase();
   if (answer !== "y" && answer !== "yes") {
-    console.log("Not run. Run the command yourself when you are ready.");
+    console.log("Not run. Run it yourself when you are ready.");
     return;
   }
   const code = await new Promise<number>((resolve) => {
-    const child = spawn("tailscale", args, { stdio: "inherit" });
+    const child = spawn("tailscale", plan.args, { stdio: "inherit" });
     child.once("error", () => resolve(1));
     child.once("exit", (exitCode) => resolve(exitCode ?? 1));
   });
@@ -115,30 +183,31 @@ async function offerTailscale(rl: Interface, settings: Settings): Promise<void> 
   else console.log(`The command failed (exit ${code}). Fix the problem, then run it yourself.`);
 }
 
-// Without a terminal, only shows the command when the address is this computer's tailnet name.
-async function tailscaleHint(settings: Settings): Promise<void> {
-  const tailnet = await tailscaleName();
-  if (!tailnet || !settings.publicUrl || new URL(settings.publicUrl).hostname !== tailnet) return;
-  console.log(
-    `To reach it over Tailscale, run: tailscale ${serveArgs(settings.port ?? DEFAULT_PORT).join(" ")}`,
-  );
-}
-
-function serveArgs(port: number): string[] {
-  return ["serve", "--bg", `http://127.0.0.1:${port}`];
+interface ServeStatus {
+  Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> }>;
+  TCP?: Record<string, unknown>;
 }
 
 // The name of this computer on the tailnet, from `tailscale status --json`. Undefined when
 // Tailscale is not installed or not running. The command only reads its status.
 function tailscaleName(): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    execFile("tailscale", ["status", "--json"], { timeout: 5000 }, (err, out) => {
-      if (err) return resolve(undefined);
+  return tailscaleJson(["status", "--json"]).then(
+    (value) => {
+      const name = (value as { Self?: { DNSName?: unknown } }).Self?.DNSName;
+      return typeof name === "string" && name !== "" ? name.replace(/\.$/, "") : undefined;
+    },
+    () => undefined,
+  );
+}
+
+function tailscaleJson(args: string[]): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    execFile("tailscale", args, { timeout: 5000 }, (err, out) => {
+      if (err) return reject(err);
       try {
-        const name = (JSON.parse(out) as { Self?: { DNSName?: unknown } }).Self?.DNSName;
-        resolve(typeof name === "string" && name !== "" ? name.replace(/\.$/, "") : undefined);
+        resolve(JSON.parse(out) as unknown);
       } catch {
-        resolve(undefined);
+        reject(new Error("the output was not JSON"));
       }
     });
   });

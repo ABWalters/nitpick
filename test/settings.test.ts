@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_PORT, loadConfig } from "../node/config.js";
 import { compareVersions } from "../node/version.js";
-import { cli, sandbox } from "./support.js";
+import { cli, fakeTailscale, sandbox } from "./support.js";
 
 async function fileIn(name: string, text: string): Promise<string> {
   const base = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir();
@@ -68,6 +68,74 @@ test("a setup file with a bad address is refused, and the error names the file",
       return true;
     },
   );
+});
+
+// Runs setup with a fake tailscale that reports serveStatus. Returns the output and the calls made.
+async function setupWithTailscale(
+  args: string[],
+  serveStatus: object,
+  extra: Record<string, string> = {},
+) {
+  const box = await sandbox();
+  const fake = await fakeTailscale(dirname(box.config.stateDir), serveStatus);
+  const env: Record<string, string> = { ...box.env, ...fake.env, ...extra };
+  // The sandbox sets NITPICK_PORT=0, which would hide the saved port. Only a test sets it.
+  if (!("NITPICK_PORT" in extra)) delete env.NITPICK_PORT;
+  const run = await cli(["setup", ...args], env);
+  assert.equal(run.code, 0, run.stderr);
+  const calls = (await readFile(fake.log, "utf8").catch(() => "")).split("\n").filter(Boolean);
+  return { output: run.stdout, serveCalls: calls.filter((call) => call.startsWith("serve --bg")) };
+}
+
+test("setup shows the tailscale serve command for the saved port and address scheme", async () => {
+  const run = await setupWithTailscale(
+    ["--url", "https://box.example.test:8443", "--port", "18788"],
+    {},
+  );
+  assert.match(run.output, /tailscale serve --bg --https=8443 http:\/\/127\.0\.0\.1:18788/);
+  assert.deepEqual(run.serveCalls, [], "setup must not run tailscale serve without a yes");
+});
+
+test("setup uses the port that the server will really use, after environment overrides", async () => {
+  const run = await setupWithTailscale(
+    ["--url", "https://box.example.test", "--port", "18788"],
+    {},
+    {
+      NITPICK_PORT: "18789",
+    },
+  );
+  assert.match(run.output, /--https=443 http:\/\/127\.0\.0\.1:18789/);
+});
+
+test("setup refuses to replace a tailscale mapping that points elsewhere", async () => {
+  const existing = {
+    Web: {
+      "box.example.test:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } },
+    },
+  };
+  const run = await setupWithTailscale(
+    ["--url", "https://box.example.test", "--port", "18788"],
+    existing,
+  );
+  assert.match(
+    run.output,
+    /already serves https:\/\/box\.example\.test for http:\/\/127\.0\.0\.1:9999/,
+  );
+  assert.match(run.output, /Not replacing it/);
+  assert.doesNotMatch(run.output, /tailscale serve --bg/);
+});
+
+test("setup reports a mapping that already forwards to this server, and changes nothing", async () => {
+  const existing = {
+    Web: {
+      "box.example.test:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:18788" } } },
+    },
+  };
+  const run = await setupWithTailscale(
+    ["--url", "https://box.example.test", "--port", "18788"],
+    existing,
+  );
+  assert.match(run.output, /already serves .* with this server/);
 });
 
 test("compareVersions orders x.y.z versions", () => {

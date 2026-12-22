@@ -19,6 +19,8 @@ export interface Context {
   hub: Hub;
   origin: string; // public origin, with no path
   stop: () => void; // asks the server to shut down, for `nitpick stop`
+  port: number; // the loopback port the server listens on
+  publicUrl: string | undefined; // the address other devices use, when one is set
 }
 
 export interface Published {

@@ -39,8 +39,12 @@ pnpm check        # typecheck (including the core folder rules), build and tests
 
 There is no server to start. The first command that needs it starts the server in the background.
 Its log is `server.log` in the state folder. `nitpick stop` stops it. A server from an older version
-is stopped and replaced the next time a command runs. `nitpick serve` runs the server in the
-foreground instead, for example under systemd (see `examples/nitpick.service`).
+is stopped and replaced the next time a command runs, on the same port and public address. `nitpick
+serve` runs the server in the foreground instead, for example under systemd (see
+`examples/nitpick.service`).
+
+One state folder has one server. A second server that points at the same folder refuses to start. A
+server that crashed leaves a lock, and the next server clears it once its process is gone.
 
 From a checkout, run `pnpm run build` first, then `node dist/node/cli.js open board.html` in place of
 `nitpick`.
@@ -55,8 +59,10 @@ nitpick setup
 
 It asks for the address that other devices use and for the port, then saves them in
 `~/.config/nitpick/config.json`. With Tailscale, it can offer the name of this computer and can set
-up `tailscale serve`. It shows the exact command first and runs it only after you say yes. The
-settings take effect when the server starts. Run `nitpick stop` if it is running. Without a
+up `tailscale serve`. It uses the port the server really uses, and the scheme and port of the
+address. It reads `tailscale serve status` first. It shows the exact command and runs it only after
+you say yes. It never replaces an existing Tailscale mapping: it stops and tells you what is there.
+The settings take effect when the server starts. Run `nitpick stop` if it is running. Without a
 terminal, pass `--url <https://...>`, `--clear-url` or `--port <number>` instead.
 
 The environment variables in [Settings](#settings) still override the saved values.
