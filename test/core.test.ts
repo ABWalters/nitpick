@@ -87,6 +87,7 @@ test("a reply that resolves a thread after the reviewer wrote again is kept but 
     thread: "thread-1",
     body: "Fixed",
     resolve: true,
+    seen: "post-2-bbbb",
   });
   assert.ok(fresh.ok);
   assert.equal(fresh.value.resolved, true);
@@ -241,4 +242,29 @@ test("a reply written after the newest comment still appears in the history", ()
   assert.ok(agentLater.ok);
   const text = toMarkdown(agentLater.value.session, rounds(agentLater.value.session));
   assert.match(text, /- reviewer \(round 2\): One more\n- agent: Noted/);
+});
+
+test("a resolve without --seen is refused, so a stale resolve cannot pass as a fresh one", () => {
+  const session = mustAccept(
+    empty(),
+    round("round-1-aaaa", [
+      {
+        do: "start",
+        id: "post-1-aaaa",
+        thread: "thread-1",
+        kind: "change",
+        anchor: element,
+        body: "Fix",
+      },
+    ]),
+  );
+  const result = reply(session, {
+    id: "reply-1",
+    at: "t",
+    thread: "thread-1",
+    body: "Done",
+    resolve: true,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /resolve needs seen/);
 });

@@ -192,6 +192,11 @@ async function replyCommand(args: Parsed): Promise<number> {
   if (!id || !thread || words.length === 0) {
     throw new UsageError("usage: nitpick reply <id> <thread> [--seen <post>] [--resolve] <text|->");
   }
+  if (args.resolve && args.seen === undefined) {
+    throw new UsageError(
+      "nitpick reply: --resolve needs --seen <post>; copy the command that nitpick read printed",
+    );
+  }
   const body = words.length === 1 && words[0] === "-" ? await readStdin() : words.join(" ");
   const reply = await call({
     cmd: "reply",

@@ -141,7 +141,10 @@ test("a reply can resolve a thread, and a stale resolve is kept but refused", as
       /## Thread thread-round-a-0001 \(note, open/,
     );
 
-    const fresh = await cli(["reply", id, thread, "--resolve", "footer too"], box.env);
+    const fresh = await cli(
+      ["reply", id, thread, "--seen", "post-round-b-0002", "--resolve", "footer too"],
+      box.env,
+    );
     assert.match(fresh.stdout, /resolved it/);
     assert.match(
       (await cli(["show", id], box.env)).stdout,

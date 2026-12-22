@@ -56,6 +56,14 @@ export function reply(session: Session, request: ReplyRequest): Result<Replied> 
   const bodyProblem = bodyError(body);
   if (bodyProblem) return { ok: false, error: bodyProblem };
 
+  // A resolve must name the post the agent read. Without it, the check against the newest post
+  // could not tell a stale resolve from a fresh one.
+  if (request.resolve && request.seen === undefined) {
+    return {
+      ok: false,
+      error: "resolve needs seen: pass the --seen value that nitpick read printed",
+    };
+  }
   const seen = request.seen ?? thread.latestPost;
   const known = thread.messages.some((m) => m.from === "you" && m.id === seen);
   if (!known) return { ok: false, error: `${seen} is not a post in thread ${thread.id}` };
