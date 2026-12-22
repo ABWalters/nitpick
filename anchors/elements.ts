@@ -1,15 +1,9 @@
-// Element anchors. Ported from the `annotations` package the same owner maintains, trimmed to what
-// the toolbar needs: capture a target, resolve it again, and label it.
-import type { Ref } from "../../core/types.js";
+// Element anchors: capture a target, resolve it again, and label it. The host may change the
+// authored-name attribute and the excluded selector through AnchorOptions; the defaults are nitpick's.
+import type { Ref } from "../core/types.js";
 import { contextOf } from "./context.js";
+import { withDefaults, type AnchorOptions, type ResolvedOptions } from "./options.js";
 
-export const AUTHORED_ATTRIBUTE = "data-nitpick-id";
-const EXCLUDE = "[data-nitpick-exclude], nitpick-ui";
-
-// Whether the element is nitpick's own UI or a part the page excludes from comments.
-export function isExcluded(element: Element): boolean {
-  return element.closest(EXCLUDE) !== null;
-}
 const LABEL_LIMIT = 120;
 const LOCATOR_LIMIT = 2048;
 
@@ -24,21 +18,32 @@ export type Resolution =
   | { status: "available"; element: Element }
   | { status: "missing" | "ambiguous" };
 
-// The element a click on `element` is about: its nearest authored or interactive ancestor, or itself.
-export function targetElementOf(element: Element, root: Element): Element {
-  return nearestAuthored(element, root) ?? nearestInteractive(element, root) ?? element;
+// Whether the element is the host's own UI or a part the page excludes from comments.
+export function isExcluded(element: Element, options: AnchorOptions = {}): boolean {
+  return element.closest(withDefaults(options).excluded) !== null;
 }
 
-export function captureElement(element: Element, root: Element): Ref {
+// The element a click on `element` is about: its nearest authored or interactive ancestor, or itself.
+export function targetElementOf(
+  element: Element,
+  root: Element,
+  options: AnchorOptions = {},
+): Element {
+  const o = withDefaults(options);
+  return nearestAuthored(element, root, o) ?? nearestInteractive(element, root) ?? element;
+}
+
+export function captureElement(element: Element, root: Element, options: AnchorOptions = {}): Ref {
+  const o = withDefaults(options);
   if (!root.contains(element)) throw new Error("Pick an element inside the page.");
-  if (isExcluded(element)) throw new Error("This part of the page cannot be commented on.");
-  const authored = nearestAuthored(element, root);
+  if (isExcluded(element, o)) throw new Error("This part of the page cannot be commented on.");
+  const authored = nearestAuthored(element, root, o);
   const target = authored ?? nearestInteractive(element, root) ?? element;
-  const id = authored ? authoredId(authored) : null;
-  const label = labelFor(target);
-  const context = contextOf(target, root);
+  const id = authored ? authoredId(authored, o) : null;
+  const label = labelFor(target, o);
+  const context = contextOf(target, root, o);
   const place = context === undefined ? {} : { context };
-  if (id && authoredMatches(root, id).length === 1) {
+  if (id && authoredMatches(root, id, o).length === 1) {
     return { locator: { kind: "authored", value: id }, label, ...place };
   }
   const locator = structuralSelector(target, root);
@@ -48,10 +53,11 @@ export function captureElement(element: Element, root: Element): Ref {
 }
 
 // Finds the element again. Matches are never chosen among; more than one is "ambiguous".
-export function resolveElement(ref: Ref, root: Element): Resolution {
+export function resolveElement(ref: Ref, root: Element, options: AnchorOptions = {}): Resolution {
+  const o = withDefaults(options);
   let matches: Element[];
   if (ref.locator.kind === "authored") {
-    matches = authoredMatches(root, ref.locator.value);
+    matches = authoredMatches(root, ref.locator.value, o);
   } else if (ref.locator.value === ":scope") {
     matches = [root]; // the page itself, as captureElement names it
   } else {
@@ -61,7 +67,7 @@ export function resolveElement(ref: Ref, root: Element): Resolution {
       return { status: "missing" };
     }
   }
-  matches = matches.filter((element) => !isExcluded(element));
+  matches = matches.filter((element) => !isExcluded(element, o));
   if (matches.length === 0) return { status: "missing" };
   if (matches.length > 1) return { status: "ambiguous" };
   const [element] = matches;
@@ -84,20 +90,20 @@ export function isRendered(element: Element): boolean {
   return [...element.getClientRects()].some((rect) => rect.width > 0 && rect.height > 0);
 }
 
-function authoredId(element: Element): string | null {
-  return element.getAttribute(AUTHORED_ATTRIBUTE)?.trim() || null;
+function authoredId(element: Element, o: ResolvedOptions): string | null {
+  return element.getAttribute(o.authoredAttribute)?.trim() || null;
 }
 
-function authoredMatches(root: Element, value: string): Element[] {
-  return [root, ...root.querySelectorAll(`[${AUTHORED_ATTRIBUTE}]`)].filter(
-    (element) => authoredId(element) === value,
+function authoredMatches(root: Element, value: string, o: ResolvedOptions): Element[] {
+  return [root, ...root.querySelectorAll(`[${o.authoredAttribute}]`)].filter(
+    (element) => authoredId(element, o) === value,
   );
 }
 
-function nearestAuthored(element: Element, root: Element): Element | null {
+function nearestAuthored(element: Element, root: Element, o: ResolvedOptions): Element | null {
   let current: Element | null = element;
   while (current) {
-    if (authoredId(current)) return current;
+    if (authoredId(current, o)) return current;
     if (current === root) break;
     current = current.parentElement;
   }
@@ -118,7 +124,7 @@ function normalize(value: string, limit = LABEL_LIMIT): string {
   return value.replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
-export function labelFor(element: Element): string {
+function labelFor(element: Element, o: ResolvedOptions): string {
   const aria = normalize(element.getAttribute("aria-label") ?? "");
   if (aria) return aria;
 
@@ -128,7 +134,7 @@ export function labelFor(element: Element): string {
       .split(/\s+/)
       .map((id) => {
         const label = element.ownerDocument.getElementById(id);
-        return label ? visibleText(label, " ", true) : "";
+        return label ? visibleText(label, " ", o, true) : "";
       })
       .join(" ");
     const label = normalize(text);
@@ -137,7 +143,7 @@ export function labelFor(element: Element): string {
 
   const labels = (element as HTMLInputElement).labels;
   if (labels?.length) {
-    const label = normalize([...labels].map((item) => visibleText(item, " ", true)).join(" "));
+    const label = normalize([...labels].map((item) => visibleText(item, " ", o, true)).join(" "));
     if (label) return label;
   }
 
@@ -146,12 +152,17 @@ export function labelFor(element: Element): string {
   if (title) return title;
   if (element.matches("input, textarea, select")) return element.localName;
 
-  const text = normalize(visibleText(element, " "));
+  const text = normalize(visibleText(element, " ", o));
   return text || element.localName;
 }
 
 // The text a reader sees inside an element. Hidden, script and form-control text is skipped.
-function visibleText(element: Element, separator: string, includeHidden = false): string {
+function visibleText(
+  element: Element,
+  separator: string,
+  o: ResolvedOptions,
+  includeHidden = false,
+): string {
   const doc = element.ownerDocument;
   const walker = doc.createTreeWalker(element, 4); // NodeFilter.SHOW_TEXT
   const chunks: string[] = [];
@@ -159,7 +170,7 @@ function visibleText(element: Element, separator: string, includeHidden = false)
     const parent = node.parentElement;
     if (
       parent &&
-      !parent.closest("script, style, [data-nitpick-exclude]") &&
+      !parent.closest(`script, style, ${o.excluded}`) &&
       (includeHidden || !isHiddenText(parent)) &&
       !parent.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
     ) {

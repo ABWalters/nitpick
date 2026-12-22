@@ -1,7 +1,7 @@
-// Text anchors: a quote with a little context on each side. Ported from the `annotations` package
-// the same owner maintains. A quote must match exactly and only once.
-import type { Anchor } from "../../core/types.js";
+// Text anchors: a quote with a little context on each side. A quote must match exactly and only once.
+import type { Anchor } from "../core/types.js";
 import { contextOf } from "./context.js";
+import { withDefaults, type AnchorOptions } from "./options.js";
 
 type TextAnchor = Extract<Anchor, { type: "text" }>;
 export type Quote = Pick<TextAnchor, "exact" | "prefix" | "suffix" | "context">;
@@ -12,13 +12,15 @@ export type TextResolution =
 
 const MAX_QUOTE = 10_000;
 const CONTEXT = 64;
-const EXCLUDED =
-  'input, textarea, select, script, style, [contenteditable]:not([contenteditable="false"]), [hidden], [inert], [aria-hidden="true"], [data-nitpick-exclude], nitpick-ui';
+// Form fields, scripts and hidden text. The host's excluded selector is added to these.
+const CONTROLS =
+  'input, textarea, select, script, style, [contenteditable]:not([contenteditable="false"]), [hidden], [inert], [aria-hidden="true"]';
 
-// Text the reader can see and that may be quoted: not form fields, scripts, hidden or in our UI.
-function readable(node: Text): boolean {
+// Text the reader can see and that may be quoted: not form fields, scripts, hidden or excluded.
+function readable(node: Text, excluded: string): boolean {
   let element = node.parentElement;
   const view = node.ownerDocument.defaultView;
+  const skip = `${CONTROLS}, ${excluded}`;
   while (element) {
     if (
       element.localName === "details" &&
@@ -27,10 +29,7 @@ function readable(node: Text): boolean {
     ) {
       return false;
     }
-    if (
-      element.matches(EXCLUDED) ||
-      element.getAttribute("aria-hidden")?.toLowerCase() === "true"
-    ) {
+    if (element.matches(skip) || element.getAttribute("aria-hidden")?.toLowerCase() === "true") {
       return false;
     }
     const style = view?.getComputedStyle(element);
@@ -71,7 +70,12 @@ function selectedOffsets(range: Range, node: Text): [number, number] {
 }
 
 // Reads the quote for a selection. Returns an error message when the selection cannot be quoted.
-export function captureText(range: Range, root: Element): Quote | string {
+export function captureText(
+  range: Range,
+  root: Element,
+  options: AnchorOptions = {},
+): Quote | string {
+  const o = withDefaults(options);
   if (
     !root.contains(range.startContainer) ||
     !root.contains(range.endContainer) ||
@@ -84,7 +88,7 @@ export function captureText(range: Range, root: Element): Quote | string {
   let end = 0;
   for (const node of textNodes(root)) {
     const [from, to] = selectedOffsets(range, node);
-    if (!readable(node)) {
+    if (!readable(node, o.excluded)) {
       if (to > from) return "Select only text that you can read, not form fields or hidden text.";
       continue;
     }
@@ -97,7 +101,7 @@ export function captureText(range: Range, root: Element): Quote | string {
   if (start === undefined || !text.slice(start, end).trim())
     return "Select some text on the page first.";
   if (end - start > MAX_QUOTE) return "Select less text: at most 10,000 characters.";
-  const context = contextOf(range.startContainer, root);
+  const context = contextOf(range.startContainer, root, o);
   return {
     exact: text.slice(start, end),
     prefix: text.slice(Math.max(0, start - CONTEXT), start),
@@ -107,9 +111,14 @@ export function captureText(range: Range, root: Element): Quote | string {
 }
 
 // Finds the quote again. The exact text, the prefix and the suffix must all match, once.
-export function resolveText(quote: Quote, root: Element): TextResolution {
+export function resolveText(
+  quote: Quote,
+  root: Element,
+  options: AnchorOptions = {},
+): TextResolution {
   if (!quote.exact || quote.exact.length > MAX_QUOTE) return { status: "missing" };
-  const nodes = textNodes(root).filter(readable);
+  const { excluded } = withDefaults(options);
+  const nodes = textNodes(root).filter((node) => readable(node, excluded));
   const text = nodes.map((node) => node.data).join("");
   const matches: number[] = [];
   for (

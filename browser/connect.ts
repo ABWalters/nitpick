@@ -10,7 +10,7 @@ import { threadsOf, type Thread } from "../core/threads.js";
 import { rounds } from "../core/session.js";
 import type { Anchor, Answer, Kind, Post, Session } from "../core/types.js";
 import { answerKey, askElement, askElements, applyAnswer, chosenOf, readAnswer } from "./asks.js";
-import { captureText } from "./anchors/text.js";
+import { captureText } from "../anchors/text.js";
 import { flashRect } from "./host.js";
 import { resolveAnchor } from "./locate.js";
 import { pickElement, type Pick } from "./pick.js";

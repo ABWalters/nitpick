@@ -9,7 +9,7 @@ import {
   MAX_POINTS_PER_STROKE,
   MAX_STROKES,
 } from "../../core/drawing.js";
-import { resolveElement } from "../anchors/elements.js";
+import { resolveElement } from "../../anchors/elements.js";
 import { uiRoot } from "../host.js";
 import { captureDrawing, type Point } from "./capture.js";
 import { paintInk } from "./ink.js";

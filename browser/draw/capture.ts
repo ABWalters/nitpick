@@ -8,7 +8,7 @@ import {
   isRendered,
   resolveElement,
   targetElementOf,
-} from "../anchors/elements.js";
+} from "../../anchors/elements.js";
 
 // A point in document coordinates: CSS pixels from the top-left of the page. Scrolling does not move it.
 export type Point = [x: number, y: number];
