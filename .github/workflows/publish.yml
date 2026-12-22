@@ -1,0 +1,90 @@
+name: Publish package
+
+# Release: bump `version` in package.json in a pull request, merge it, then
+# `git tag v<version> && git push origin v<version>`.
+# Publishes to GitHub Packages with GITHUB_TOKEN. Re-run a failed publish with
+# `gh workflow run publish.yml --ref v<version>`.
+#
+# Gates, in order: guard -> check -> publish (pack once, smoke that tarball, publish it).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Cheap checks first: the tag must name the package version, on a commit already on main.
+  guard:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+      - name: Tag matches the package version and main
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "v${version}" = "${GITHUB_REF_NAME}"
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main
+
+  check:
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@abwalters"
+      - run: pnpm install --frozen-lockfile
+      - name: Pack once, smoke that tarball, publish it
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          # A re-run after a later failure must not fail on a version that is already published.
+          if [ "$(npm view "@abwalters/nitpick@${version}" version 2>/dev/null)" = "${version}" ]; then
+            echo "@abwalters/nitpick@${version} is already published; skipping publish"
+            exit 0
+          fi
+          pack_dir="${RUNNER_TEMP}/pack"
+          mkdir -p "${pack_dir}"
+          pnpm pack --pack-destination "${pack_dir}"
+          mapfile -t tarballs < <(find "${pack_dir}" -name '*.tgz')
+          test "${#tarballs[@]}" -eq 1
+          export TARBALL="${tarballs[0]}"
+          tar -tzf "${TARBALL}"
+          # The tarball that ships is the one that is smoked.
+          pnpm run smoke
+          pnpm publish "${TARBALL}" --no-git-checks
