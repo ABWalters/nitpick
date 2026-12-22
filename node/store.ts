@@ -6,9 +6,10 @@
 //   session.json
 //   revisions/<n>.html          the page, as published
 //   revisions/<n>.files/<path>  the extra files of that revision, at their page-relative paths
+//   pictures/<sha256>.png       the picture of a drawing, named by its content
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import type { Session } from "../core/types.js";
 import type { AssetFile } from "./publish.js";
 
@@ -110,6 +111,37 @@ export class Store {
     }
   }
 
+  // Saves a picture under its content hash. The same bytes are stored once; returns the file name.
+  async savePicture(stored: Stored, bytes: Buffer): Promise<string> {
+    const file = `${createHash("sha256").update(bytes).digest("hex")}.png`;
+    const dir = join(this.#dir(stored.session.id), "pictures");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (!(await this.hasPicture(stored, file))) await writeAtomic(join(dir, file), bytes);
+    return file;
+  }
+
+  async hasPicture(stored: Stored, file: string): Promise<boolean> {
+    try {
+      return (await stat(this.pictureFile(stored, file))).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  // The absolute path of a saved picture. `file` must already be checked by the caller.
+  pictureFile(stored: Stored, file: string): string {
+    return resolve(join(this.#dir(stored.session.id), "pictures", file));
+  }
+
+  async readPicture(stored: Stored, file: string): Promise<Buffer | null> {
+    try {
+      return await readFile(this.pictureFile(stored, file));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
   async #writeRevision(id: string, n: number, html: string, files: AssetFile[]): Promise<void> {
     const dir = join(this.#dir(id), "revisions");
     await writeAtomic(join(dir, `${n}.html`), html);
@@ -187,11 +219,11 @@ function isStored(value: unknown): value is Stored {
   );
 }
 
-async function writeAtomic(path: string, text: string): Promise<void> {
+async function writeAtomic(path: string, data: string | Buffer): Promise<void> {
   const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
   const handle = await open(temp, "w", 0o600);
   try {
-    await handle.writeFile(text);
+    await handle.writeFile(data);
     await handle.sync();
   } finally {
     await handle.close();
