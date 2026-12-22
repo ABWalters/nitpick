@@ -1,4 +1,5 @@
 // Pure rules for a session. Each function returns a new session and never changes its input.
+import { drawingProblem } from "./drawing.js";
 import { threadsOf } from "./threads.js";
 import type { Anchor, Answer, Post, Reply, Round, Session } from "./types.js";
 
@@ -168,6 +169,8 @@ function checkAnchor(anchor: Anchor): string | null {
       if (anchor.exact === "") return "the selected text is empty";
       if (anchor.exact.length > 10_000) return "the selected text is longer than 10,000 characters";
       return null;
+    case "drawing":
+      return drawingProblem(anchor);
     default:
       return `this version cannot take a ${anchor.type} target`;
   }

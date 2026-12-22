@@ -14,7 +14,10 @@ import { captureText } from "./anchors/text.js";
 import { flashRect } from "./host.js";
 import { resolveAnchor } from "./locate.js";
 import { pickElement, type Pick } from "./pick.js";
-import { endpoints, fetchSession, postRound, type Endpoints } from "./net.js";
+import { showInk } from "./draw/live.js";
+import { startDrawing, type Drawing, type DrawingView, type DrawOptions } from "./draw/session.js";
+import { splitIntoRounds } from "./outbox.js";
+import { endpoints, fetchSession, postPicture, postRound, type Endpoints } from "./net.js";
 import {
   loadLocal,
   saveLocal,
@@ -28,6 +31,7 @@ export type AnchorState = "here" | "elsewhere" | "missing" | "ambiguous" | "unsu
 
 export interface ThreadView extends Thread {
   anchorState: AnchorState; // "elsewhere": the thread was started on another revision
+  picture?: string; // a drawing: the address of its saved picture, for the toolbar to show
 }
 
 export interface DraftView {
@@ -64,8 +68,10 @@ export interface Snapshot {
   asks: AskView[];
   unsent: number; // drafts plus answers not sent yet
   send: { state: "idle" | "sending" | "failed"; error?: string };
+  saved: boolean; // false when the browser refused to keep the drafts; they live only in this tab
   rounds: { sent: number; read: number }; // rounds the server has, and how many the agent confirmed
   picking: boolean;
+  drawing: DrawingView | null; // a drawing that is open now
   selection: Anchor | null; // the text selected now, if it can be quoted
 }
 
@@ -75,6 +81,8 @@ export type CopyResult = { ok: true; text: string } | { ok: false; text: string;
 export interface Nitpick {
   pick(): Promise<Anchor>; // the next tapped or clicked element; rejects if cancelled
   cancelPick(): void;
+  draw(options?: DrawOptions): Drawing; // ink on the page; its `done` settles with a drawing anchor
+  cancelDraw(): void;
   fromSelection(): Anchor; // the selected text; the last valid selection if nothing is selected now
   comment(input: { kind: Kind; anchor: Anchor; body: string }): string; // returns the thread id
   reply(thread: string, body: string): void;
@@ -90,6 +98,8 @@ export interface Nitpick {
 }
 
 const KINDS: Kind[] = ["question", "change", "note"];
+// The picture an agent reads: a copy of the element, or the sketch when a copy cannot be made.
+const DEFAULT_PICTURE: NonNullable<DrawOptions["picture"]> = "page";
 const NO_SELECTION = "Select some text on the page first.";
 const NOT_CONFIRMED = "This round was not confirmed. Press Send to retry.";
 
@@ -111,6 +121,10 @@ function create(ends: Endpoints): Nitpick {
   let server: Session | null = null;
   let online = false;
   let picker: Pick | null = null;
+  let drawing: Drawing | null = null;
+  // True after a failed save. The page's copy is then the only one, so it is never replaced by a
+  // stale copy from storage until a save works again.
+  let unsaved = false;
   let selection: Anchor | null = null;
   let lastSelection: Anchor | null = null;
   let inFlight: Promise<SendResult> | null = null;
@@ -123,26 +137,42 @@ function create(ends: Endpoints): Nitpick {
 
   // Every change reads the stored state first, so a change made in another tab is kept.
   function fresh(): Local {
-    local = loadLocal(key);
+    if (!unsaved) local = loadLocal(key);
     return local;
   }
 
   function mutate(change: (l: Local) => void): void {
     const next = fresh();
     change(next);
-    saveLocal(key, next);
+    local = next;
+    unsaved = !saveLocal(key, next);
     emit();
   }
 
   function emit(): void {
     snapshot = build();
+    showInk(inkItems(snapshot));
     for (const listener of [...listeners]) listener();
+  }
+
+  // The drawings to show on this page: the ones made on this version whose element is here.
+  function inkItems(view: Snapshot): Parameters<typeof showInk>[0] {
+    const items: Parameters<typeof showInk>[0] = [];
+    for (const thread of view.threads) {
+      if (thread.anchor.type !== "drawing" || thread.anchorState !== "here") continue;
+      items.push({ anchor: thread.anchor, open: thread.state === "open" });
+    }
+    return items;
   }
 
   function build(): Snapshot {
     const latest = server?.revisions.at(-1)?.n ?? ends.revision;
     const views = server
-      ? threadsOf(server).map((t) => ({ ...t, anchorState: anchorStateOf(t) }))
+      ? threadsOf(server).map((t) => ({
+          ...t,
+          anchorState: anchorStateOf(t),
+          picture: pictureOf(t),
+        }))
       : [];
     const unsent = unsentSet(local);
     const drafts = draftViews(local);
@@ -160,10 +190,18 @@ function create(ends: Endpoints): Nitpick {
       asks: askViews(local, unsent),
       unsent: drafts.length + unsent.size,
       send: sendStatus(),
+      saved: !unsaved,
       rounds: { sent: server ? rounds(server).length : 0, read: server?.ackedThrough ?? 0 },
       picking: picker !== null,
+      drawing: drawing?.view() ?? null,
       selection,
     };
+  }
+
+  // The saved picture of a drawing thread, at the address the server serves it from.
+  function pictureOf(thread: Thread): string | undefined {
+    if (thread.anchor.type !== "drawing") return undefined;
+    return `${ends.api.pathname}pictures/${thread.anchor.picture.file}`;
   }
 
   function sendStatus(): Snapshot["send"] {
@@ -316,25 +354,29 @@ function create(ends: Endpoints): Nitpick {
   // Takes every unsent comment and changed answer, one round per revision, oldest revision first.
   // A retry sends the same round id, so the server stores a round once.
   function planRounds(l: Local): void {
-    const byRevision = new Map<number, Outbox>();
-    const roundFor = (revision: number): Outbox => {
-      let round = byRevision.get(revision);
-      if (!round) {
-        round = { id: newId(), revision, posts: [], answers: [] };
-        byRevision.set(revision, round);
-      }
-      return round;
+    const postsBy = new Map<number, Post[]>();
+    const answersBy = new Map<number, Answer[]>();
+    const add = <T>(map: Map<number, T[]>, revision: number, item: T) => {
+      map.set(revision, [...(map.get(revision) ?? []), item]);
     };
-    for (const queued of l.posts) roundFor(queued.revision).posts.push(queued.post);
+    for (const queued of l.posts) add(postsBy, queued.revision, queued.post);
     for (const saved of changedAnswers(l)) {
       const { revision, ...answer } = saved;
-      roundFor(revision).answers.push(answer);
+      add(answersBy, revision, answer);
       // Marked as sent now, so the same answer is not taken into a second round while this one waits.
       l.sent[saved.ask] = sentKeyOf(saved);
     }
     l.posts = [];
-    const planned = [...byRevision.values()].sort((a, b) => a.revision - b.revision);
-    l.outbox.push(...planned);
+    const revisions = [...new Set([...postsBy.keys(), ...answersBy.keys()])].sort((a, b) => a - b);
+    for (const revision of revisions) {
+      const rounds = splitIntoRounds(
+        revision,
+        postsBy.get(revision) ?? [],
+        answersBy.get(revision) ?? [],
+        newId,
+      );
+      l.outbox.push(...rounds);
+    }
   }
 
   async function doSend(): Promise<SendResult> {
@@ -434,6 +476,32 @@ function create(ends: Endpoints): Nitpick {
 
     cancelPick() {
       picker?.cancel();
+    },
+
+    draw(options) {
+      drawing?.cancel();
+      const active = startDrawing({
+        root: document.body,
+        source: options?.picture ?? DEFAULT_PICTURE,
+        async upload(png) {
+          const saved = await postPicture(ends, png);
+          if (!saved.ok) throw new Error(saved.error);
+          return saved.file;
+        },
+        changed: emit,
+      });
+      drawing = active;
+      const forget = () => {
+        if (drawing === active) drawing = null;
+        emit();
+      };
+      active.done.then(forget, forget);
+      emit();
+      return active;
+    },
+
+    cancelDraw() {
+      drawing?.cancel();
     },
 
     fromSelection() {
@@ -536,7 +604,7 @@ function create(ends: Endpoints): Nitpick {
 
   // The same page open in another tab changes the stored state. Take it over and redraw.
   window.addEventListener("storage", (event) => {
-    if (event.key !== key) return;
+    if (event.key !== key || unsaved) return;
     local = loadLocal(key);
     emit();
   });

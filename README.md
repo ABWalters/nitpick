@@ -7,8 +7,8 @@ or a piece of text, answers the page's questions and presses Send. The comments 
 The agent then runs `nitpick wait`, reads the round, replies in each thread and confirms the round.
 Nothing is lost if the agent is busy or restarts.
 
-Status: step 2 of the build, the usable product. Element and text comments, questions, replies,
-resolve and Copy work on desktop and phone. Drawing, starting a turn in an idle session, hooks and
+Status: step 3 of the build, drawing. Element and text comments, drawings, questions, replies,
+resolve and Copy work on desktop and phone. Starting a turn in an idle session, hooks and
 publishing to npm come later.
 
 ## Requirements
@@ -91,9 +91,66 @@ fb.subscribe(() => render(fb.getSnapshot()));
 ```
 
 `getSnapshot()` returns the page's threads (with `anchorState`), unsent drafts, questions, the
-send state and the round state. It is the shape `useSyncExternalStore` expects.
+send state, the round state and the open drawing. It is the shape `useSyncExternalStore` expects.
+
+`fb.draw()` starts a drawing on the page. The reviewer draws with a mouse, pen or finger. The
+result is a drawing anchor, which goes into `comment` like any other anchor:
+
+```js
+const drawing = fb.draw({ picture: "page" }); // or "sketch"; see Drawings
+drawing.undo();
+drawing.clear();
+drawing.finish(); // makes and saves the picture, then settles `drawing.done`
+const anchor = await drawing.done; // rejects with "Drawing was cancelled." on drawing.cancel()
+fb.comment({ kind: "change", anchor, body: "Move this above the list" });
+```
+
+`getSnapshot().drawing` is `null` when no drawing is open. Otherwise it holds the stroke count, whether
+the picture is being saved, and any problem to show.
 
 `examples/own-ui/` is a page with its own UI. It uses only this API.
+
+### Drawings
+
+A drawing is ink on the page, attached to a comment. The ink is kept in CSS pixels from the top-left
+of the page, so it survives scrolling during the drawing. While a drawing is open, a transparent
+layer takes every stroke, so the page does not scroll under the ink. When no drawing is open there is
+no layer, so scrolling is never blocked.
+
+The anchor holds:
+
+- `on`: the element the ink is on. It is the nearest element that contains every element the ink
+  touched. The page itself when it touched nothing.
+- `size` and `viewport`: the element's size and the window size, in CSS pixels.
+- `strokes`: the ink, in the element's own CSS pixels.
+- `touches`: each element the ink crossed, with its box inside `on`.
+- `picture`: the saved PNG, by name.
+
+Each element is named the same way as an element comment, with its heading path (see
+[Heading paths](#heading-paths)).
+
+**The picture.** The agent gets a PNG it can open, and `nitpick read` prints its path. There are two
+kinds:
+
+- `page` (the default): a copy of `on` as the reviewer saw it, with the ink on top. The copy is made
+  in the browser with `modern-screenshot`.
+- `sketch`: `on`'s outline and labelled boxes for the touched elements, with the ink on top. It has no
+  page content.
+
+If a page copy cannot be made, or is over 2 MiB, the sketch is saved instead. The anchor says which
+one was saved (`picture.source`), and the agent is told.
+
+Why `page` is the default: on a real board page, the copy showed the text, the state of each control
+and the ink in place, so an agent could say what was circled and what it sat next to. The sketch
+showed only element labels. Those were cut short, and on a page-sized element most of the picture was
+empty. A label that repeats (such as "Review") did not say which one was meant.
+
+**Limits.** A drawing has at most 200 strokes, 2,000 points per stroke and 8,000 points in all, and
+touches at most 200 elements. A picture is at most 2 MiB. The server refuses anything above these.
+
+**Saved drawings on the page.** A saved drawing is drawn again on the live page only when the element
+it was drawn on keeps its size, and each touched element is still within 4 CSS pixels of its saved
+box. Otherwise nothing is drawn. The picture the agent reads is the record either way.
 
 ### Markup
 
@@ -102,6 +159,12 @@ send state and the round state. It is the shape `useSyncExternalStore` expects.
 - `data-nitpick-ask="name"` on a `<fieldset>` makes a question. Its radio buttons or checkboxes are
   the options. A `<textarea>` or text input inside adds free text.
 - `data-nitpick-exclude` on an element keeps it out of comments.
+
+### Heading paths
+
+An element or text comment records the headings before it, outermost first, joined with " › ", for
+example `Direction A › Numbered steps`. The toolbar and `nitpick read` show it. This tells apart
+three "Review" buttons under different headings. Headings that contain the target are left out.
 
 ## Settings
 
@@ -125,6 +188,12 @@ are refused. Copy uses the clipboard, which browsers allow only on HTTPS.
   phone draws the page at desktop width and shrinks the toolbar. The file on disk is not changed.
 - **Toolbar placement.** The toolbar follows the visible part of the page, so it stays on screen
   when a wide page is scrolled sideways.
+- **Drawing layer.** The drawing layer exists only while a drawing is open, so pages scroll normally
+  otherwise. Pointer events are used for mouse, pen and touch alike. `touch-action: none` on the
+  layer stops the browser from scrolling during a stroke.
+- **Picture for a drawing.** The page copy is the default, for the reason given under
+  [Drawings](#drawings). The sketch stays as a fallback and as an option for pages that should not be
+  copied.
 - **Pages and their files.** Each version keeps its own page and files. `/s/<token>/v/<n>/` shows an
   earlier version, so a thread from it can be viewed.
 
@@ -138,6 +207,7 @@ are refused. Copy uses the clipboard, which browsers allow only on HTTPS.
 - `test/`: rules, and behaviour over HTTP and the command line.
 - `examples/`: an example page with its own UI, and an example systemd user unit (not installed).
 - `skills/nitpick/SKILL.md`: the loop for an agent.
+- `core/drawing.ts`: the limits for drawings, shared by the browser and the server.
 
 ## Trust
 
@@ -147,5 +217,5 @@ with care.
 
 ## Not yet
 
-Drawing, starting a turn in an idle session, hooks, fuzzy matching of anchors, several reviewers,
+Starting a turn in an idle session, hooks, fuzzy matching of anchors, several reviewers,
 npm publishing and a licence.

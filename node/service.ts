@@ -1,7 +1,7 @@
 // What the server does, with no transport details.
 // The HTTP routes and the agent socket both call these functions.
 import { randomBytes } from "node:crypto";
-import { toMarkdown } from "../core/markdown.js";
+import { toMarkdown, type PictureFile } from "../core/markdown.js";
 import { ack, accept, latestRevision, pendingRounds, reply, rounds } from "../core/session.js";
 import type { RoundEntry } from "../core/session.js";
 import type { Round, Session } from "../core/types.js";
@@ -124,9 +124,30 @@ export interface Sent {
   duplicate: boolean;
 }
 
+// Stores a drawing's picture. Returns the file name the round must refer to.
+export async function savePicture(ctx: Context, token: string, bytes: Buffer): Promise<string> {
+  const stored = requireToken(ctx, token);
+  return ctx.store.savePicture(stored, bytes);
+}
+
+// A saved picture of the session, or null when there is none with that name.
+export async function picture(ctx: Context, token: string, file: string): Promise<Buffer | null> {
+  const stored = requireToken(ctx, token);
+  return ctx.store.readPicture(stored, file);
+}
+
 // Stores a Send from the page. A round id already stored changes nothing.
 export async function sendRound(ctx: Context, token: string, entry: RoundEntry): Promise<Sent> {
   const stored = requireToken(ctx, token);
+  // The pictures are checked first, because that waits on the disk. Nothing below awaits before the
+  // commit, so no reply, ack or other round can change the session in between and be overwritten.
+  for (const post of entry.posts) {
+    if (post.do !== "start" || post.anchor.type !== "drawing") continue;
+    const file = post.anchor.picture.file;
+    if (!(await ctx.store.hasPicture(stored, file))) {
+      throw new ServiceError(400, `the picture ${file} was not saved; save the drawing again`);
+    }
+  }
   const result = accept(stored.session, entry);
   if (!result.ok) throw new ServiceError(400, result.error);
   const { session, round, duplicate } = result.value;
@@ -193,7 +214,7 @@ export function unread(ctx: Context, id: string): Unread {
     rounds: picked,
     remaining: pending.length - picked.length,
     lastRound: picked.at(-1)?.n ?? 0,
-    text: toMarkdown(stored.session, picked),
+    text: toMarkdown(stored.session, picked, pictureFileOf(ctx, stored)),
   };
 }
 
@@ -203,8 +224,12 @@ export function history(ctx: Context, id: string): { id: string; title: string; 
   return {
     id,
     title: stored.session.title,
-    text: toMarkdown(stored.session, rounds(stored.session)),
+    text: toMarkdown(stored.session, rounds(stored.session), pictureFileOf(ctx, stored)),
   };
+}
+
+function pictureFileOf(ctx: Context, stored: Stored): PictureFile {
+  return (file) => ctx.store.pictureFile(stored, file);
 }
 
 export function unreadCount(ctx: Context, id: string): number {

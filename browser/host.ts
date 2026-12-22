@@ -10,6 +10,11 @@ const BASE_CSS = `
     border: 2px solid #1d6fd6; background: rgba(29, 111, 214, 0.12); border-radius: 3px;
   }
   .layer { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
+  .live { position: fixed; left: 0; top: 0; pointer-events: none; z-index: 2147483644; }
+  .ink {
+    position: fixed; left: 0; top: 0; z-index: 2147483645; touch-action: none;
+    cursor: crosshair; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
   .flash { animation: fade 1.6s ease-out forwards; }
   @keyframes fade { 0%, 40% { opacity: 1; } 100% { opacity: 0; } }
 `;

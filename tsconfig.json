@@ -16,5 +16,5 @@
     "rootDir": ".",
     "outDir": "dist"
   },
-  "include": ["core/**/*.ts", "browser/**/*.{ts,tsx}", "node/**/*.ts", "test/**/*.ts"]
+  "include": ["core/**/*.ts", "browser/**/*.ts", "browser/**/*.tsx", "node/**/*.ts", "test/**/*.ts"]
 }

@@ -49,11 +49,13 @@ export function loadLocal(key: string): Local {
   }
 }
 
-// Storage can be full or disabled. The page then keeps working, but unsent work is lost on reload.
-export function saveLocal(key: string, local: Local): void {
+// Storage can be full or disabled. Returns false when the save did not happen; the caller then keeps
+// its own copy as the only one, and tells the reviewer.
+export function saveLocal(key: string, local: Local): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(local));
+    return true;
   } catch {
-    // ignored on purpose: see the comment above
+    return false;
   }
 }

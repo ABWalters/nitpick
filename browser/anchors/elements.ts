@@ -1,9 +1,15 @@
 // Element anchors. Ported from the `annotations` package the same owner maintains, trimmed to what
 // the toolbar needs: capture a target, resolve it again, and label it.
 import type { Ref } from "../../core/types.js";
+import { contextOf } from "./context.js";
 
 export const AUTHORED_ATTRIBUTE = "data-nitpick-id";
 const EXCLUDE = "[data-nitpick-exclude], nitpick-ui";
+
+// Whether the element is nitpick's own UI or a part the page excludes from comments.
+export function isExcluded(element: Element): boolean {
+  return element.closest(EXCLUDE) !== null;
+}
 const LABEL_LIMIT = 120;
 const LOCATOR_LIMIT = 2048;
 
@@ -25,18 +31,20 @@ export function targetElementOf(element: Element, root: Element): Element {
 
 export function captureElement(element: Element, root: Element): Ref {
   if (!root.contains(element)) throw new Error("Pick an element inside the page.");
-  if (element.closest(EXCLUDE)) throw new Error("This part of the page cannot be commented on.");
+  if (isExcluded(element)) throw new Error("This part of the page cannot be commented on.");
   const authored = nearestAuthored(element, root);
   const target = authored ?? nearestInteractive(element, root) ?? element;
   const id = authored ? authoredId(authored) : null;
   const label = labelFor(target);
+  const context = contextOf(target, root);
+  const place = context === undefined ? {} : { context };
   if (id && authoredMatches(root, id).length === 1) {
-    return { locator: { kind: "authored", value: id }, label };
+    return { locator: { kind: "authored", value: id }, label, ...place };
   }
   const locator = structuralSelector(target, root);
   if (locator.length > LOCATOR_LIMIT)
     throw new Error("That element is too deep in the page. Pick another.");
-  return { locator: { kind: "selector", value: locator }, label };
+  return { locator: { kind: "selector", value: locator }, label, ...place };
 }
 
 // Finds the element again. Matches are never chosen among; more than one is "ambiguous".
@@ -44,6 +52,8 @@ export function resolveElement(ref: Ref, root: Element): Resolution {
   let matches: Element[];
   if (ref.locator.kind === "authored") {
     matches = authoredMatches(root, ref.locator.value);
+  } else if (ref.locator.value === ":scope") {
+    matches = [root]; // the page itself, as captureElement names it
   } else {
     try {
       matches = [...root.querySelectorAll(ref.locator.value)];
@@ -51,7 +61,7 @@ export function resolveElement(ref: Ref, root: Element): Resolution {
       return { status: "missing" };
     }
   }
-  matches = matches.filter((element) => !element.closest(EXCLUDE));
+  matches = matches.filter((element) => !isExcluded(element));
   if (matches.length === 0) return { status: "missing" };
   if (matches.length > 1) return { status: "ambiguous" };
   const [element] = matches;

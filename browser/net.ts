@@ -61,3 +61,43 @@ export async function postRound(ends: Endpoints, body: SendBody): Promise<SendOu
     return { ok: false, error: "the network is unavailable", status: 0 };
   }
 }
+
+export type PictureOutcome = { ok: true; file: string } | { ok: false; error: string };
+
+const UPLOAD_TIMEOUT_MS = 20_000;
+
+// Saves a drawing's picture on the server. The same bytes give the same file name every time.
+export async function postPicture(ends: Endpoints, png: Uint8Array): Promise<PictureOutcome> {
+  let res: Response;
+  try {
+    res = await fetch(new URL("pictures", ends.api), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ png: base64Of(png) }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      return { ok: false, error: "the server did not answer in time" };
+    }
+    return { ok: false, error: "the network is unavailable" };
+  }
+  const reply = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    file?: string;
+    error?: string;
+  };
+  if (!res.ok || !reply.ok || typeof reply.file !== "string") {
+    return { ok: false, error: reply.error ?? `HTTP ${res.status}` };
+  }
+  return { ok: true, file: reply.file };
+}
+
+function base64Of(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}

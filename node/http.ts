@@ -8,12 +8,23 @@
 //   GET  /s/<token>/v/<n>/<file>              a file published with revision n
 //   GET  /s/<token>/nitpick/session           the session, as JSON
 //   POST /s/<token>/nitpick/rounds            one Send, as JSON
+//   POST /s/<token>/nitpick/pictures          one drawing picture, as JSON {"png": base64}
+//   GET  /s/<token>/nitpick/pictures/<file>   a saved drawing picture, as PNG
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { assetPath, contentType } from "./publish.js";
-import { MAX_ROUND_BODY_BYTES } from "./limits.js";
-import { parseRound } from "./wire.js";
+import { MAX_PICTURE_BODY_BYTES, MAX_ROUND_BODY_BYTES } from "./limits.js";
+import { parsePicture, parseRound } from "./wire.js";
 import { refuse } from "./security.js";
-import { assetFor, type Context, pageFor, sendRound, ServiceError, sessionFor } from "./service.js";
+import {
+  assetFor,
+  type Context,
+  pageFor,
+  picture,
+  savePicture,
+  sendRound,
+  ServiceError,
+  sessionFor,
+} from "./service.js";
 
 export const SCRIPT_PATH = "/nitpick.js";
 const TOKEN = "[A-Za-z0-9_-]{20,64}";
@@ -22,6 +33,8 @@ const LATEST_PAGE = new RegExp(`^/s/(${TOKEN})/$`);
 const VERSION_PAGE = new RegExp(`^/s/(${TOKEN})/v/(\\d+)/$`);
 const SESSION = new RegExp(`^/s/(${TOKEN})/nitpick/session$`);
 const ROUNDS = new RegExp(`^/s/(${TOKEN})/nitpick/rounds$`);
+const PICTURES = new RegExp(`^/s/(${TOKEN})/nitpick/pictures$`);
+const PICTURE = new RegExp(`^/s/(${TOKEN})/nitpick/pictures/([a-f0-9]{64}\\.png)$`);
 const FILE = new RegExp(`^/s/(${TOKEN})/(?:v/(\\d+)/)?(.+)$`);
 
 export function createHandler(
@@ -82,6 +95,18 @@ async function handle(
       round: sent.round,
       duplicate: sent.duplicate,
     });
+  }
+  const pictures = PICTURES.exec(url.pathname);
+  if (pictures && method === "POST") {
+    const bytes = parsePicture(parseJson(await readBody(req, MAX_PICTURE_BODY_BYTES)));
+    const file = await savePicture(ctx, pictures[1] ?? "", bytes);
+    return json(res, 201, { ok: true, file });
+  }
+  const pictureGet = PICTURE.exec(url.pathname);
+  if (pictureGet && method === "GET") {
+    const bytes = await picture(ctx, pictureGet[1] ?? "", pictureGet[2] ?? "");
+    if (bytes === null) return json(res, 404, { ok: false, error: "not found" });
+    return send(res, 200, bytes, "image/png");
   }
   const file = FILE.exec(url.pathname);
   if (file && method === "GET") {

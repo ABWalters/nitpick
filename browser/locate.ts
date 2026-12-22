@@ -11,7 +11,8 @@ export function resolveAnchor(anchor: Anchor, root: Element): Located {
   switch (anchor.type) {
     case "page":
       return { status: "available", target: root };
-    case "element": {
+    case "element":
+    case "drawing": {
       const found = resolveElement(anchor.on, root);
       return found.status === "available"
         ? { status: "available", target: found.element }
