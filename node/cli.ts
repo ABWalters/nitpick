@@ -3,40 +3,56 @@
 import { readFile } from "node:fs/promises";
 import { request } from "./client.js";
 import { loadConfig } from "./config.js";
+import { gatherFiles, type WireFile } from "./files.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { startServer } from "./server.js";
 
 const USAGE = `usage:
-  nitpick serve                    run the server in the foreground
-  nitpick open <file.html>         publish a page and print its link
-  nitpick wait <id>                wait until a round is sent, then exit
-  nitpick read <id>                print the rounds not yet confirmed
-  nitpick ack <id> through <n>     confirm rounds up to round n
-  nitpick pending                  list sessions with unconfirmed rounds`;
+  nitpick serve                              run the server in the foreground
+  nitpick open <file.html> [files...]        publish a page and print its link
+  nitpick publish <id> <file.html> [files...] publish a new version of a session
+  nitpick wait <id>                          wait until a round is sent, then exit
+  nitpick read <id>                          print the rounds not yet confirmed
+  nitpick show <id>                          print the whole history of a session
+  nitpick reply <id> <thread> [--seen <post>] [--resolve] <text|->
+                                             answer in a thread; "-" reads the text from stdin
+  nitpick ack <id> through <n>               confirm rounds up to round n
+  nitpick pending                            list sessions with unconfirmed rounds
 
-interface Round {
-  n: number;
-  at: string;
-  revision: number;
-  note?: string;
+files: --asset <file> (repeatable) and --assets <folder> (repeatable). Paths are relative to the
+page's folder.`;
+
+interface Parsed {
+  positional: string[];
+  assets: string[];
+  folders: string[];
+  resolve: boolean;
+  seen?: string;
 }
 
 class UsageError extends Error {}
 
 async function main(argv: string[]): Promise<number> {
-  const [command, ...args] = argv;
+  const [command, ...rest] = argv;
   try {
+    const args = parse(rest);
     switch (command) {
       case "serve":
         return await serve();
       case "open":
-        return await open(args[0]);
+        return await open(args);
+      case "publish":
+        return await publishCommand(args);
       case "wait":
         return await wait(one(args, "wait <id>"));
       case "read":
         return await read(one(args, "read <id>"));
+      case "show":
+        return await show(one(args, "show <id>"));
+      case "reply":
+        return await replyCommand(args);
       case "ack":
-        return await ackCommand(args);
+        return await ackCommand(args.positional);
       case "pending":
         return await pending();
       default:
@@ -52,6 +68,24 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
+function parse(args: string[]): Parsed {
+  const parsed: Parsed = { positional: [], assets: [], folders: [], resolve: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--resolve") parsed.resolve = true;
+    else if (arg === "--asset" || arg === "--assets" || arg === "--seen") {
+      const value = args[++i];
+      if (value === undefined || value === "") throw new UsageError(`${arg} needs a value`);
+      if (arg === "--asset") parsed.assets.push(value);
+      else if (arg === "--assets") parsed.folders.push(value);
+      else parsed.seen = value;
+    } else if (arg.startsWith("--") && arg !== "-") {
+      throw new UsageError(`unknown option ${arg}\n${USAGE}`);
+    } else parsed.positional.push(arg);
+  }
+  return parsed;
+}
+
 async function serve(): Promise<number> {
   const server = await startServer(loadConfig(process.env));
   console.log(`nitpick: pages at ${server.origin} (127.0.0.1:${server.port})`);
@@ -64,15 +98,48 @@ async function serve(): Promise<number> {
   return 0;
 }
 
-async function open(file: string | undefined): Promise<number> {
-  if (!file) throw new UsageError("usage: nitpick open <file.html>");
-  const html = await readPage(file);
-  const reply = await call({ cmd: "open", html });
+async function open(args: Parsed): Promise<number> {
+  const [file] = args.positional;
+  if (!file || args.positional.length !== 1) {
+    throw new UsageError("usage: nitpick open <file.html> [--asset <file>] [--assets <folder>]");
+  }
+  const reply = await call({ cmd: "open", ...(await pageRequest(file, args)) });
   const id = String(reply.id);
-  console.log(`Published "${String(reply.title)}" as session ${id}, revision 1.`);
+  printWarnings(reply.warnings);
+  console.log(`Published "${String(reply.title)}" as session ${id}, version 1.`);
   console.log(`Open in your browser: ${String(reply.url)}`);
   console.log(`Next, in the background, then end your turn: nitpick wait ${id}`);
   return 0;
+}
+
+async function publishCommand(args: Parsed): Promise<number> {
+  const [id, file] = args.positional;
+  if (!id || !file || args.positional.length !== 2) {
+    throw new UsageError(
+      "usage: nitpick publish <id> <file.html> [--asset <file>] [--assets <folder>]",
+    );
+  }
+  const reply = await call({ cmd: "publish", id, ...(await pageRequest(file, args)) });
+  printWarnings(reply.warnings);
+  console.log(`Published version ${String(reply.revision)} of session ${id}.`);
+  console.log(`Open in your browser: ${String(reply.url)}`);
+  console.log(`Next, in the background, then end your turn: nitpick wait ${id}`);
+  return 0;
+}
+
+// The page and its extra files, ready to send.
+async function pageRequest(
+  file: string,
+  args: Parsed,
+): Promise<{ html: string; files: WireFile[] }> {
+  const html = await readPage(file);
+  const files = await gatherFiles(file, args.assets, args.folders);
+  return { html, files };
+}
+
+function printWarnings(value: unknown): void {
+  for (const warning of (value as string[] | undefined) ?? [])
+    console.error(`nitpick: warning: ${warning}`);
 }
 
 async function readPage(file: string): Promise<string> {
@@ -97,19 +164,14 @@ async function wait(id: string): Promise<number> {
 
 async function read(id: string): Promise<number> {
   const reply = await call({ cmd: "read", id });
-  const rounds = reply.rounds as Round[];
-  const remaining = Number(reply.remaining);
+  const rounds = reply.rounds as unknown[];
   if (rounds.length === 0) {
     console.log(`No unconfirmed rounds for ${id}.`);
     return 0;
   }
-  console.log(`Session ${id}: ${String(reply.title)}`);
-  for (const round of rounds) {
-    console.log("");
-    console.log(`Round ${round.n} (sent ${round.at}, page revision ${round.revision}):`);
-    console.log(round.note ?? "");
-  }
-  const last = rounds[rounds.length - 1]?.n ?? 0;
+  console.log(String(reply.text));
+  const remaining = Number(reply.remaining);
+  const last = Number(String(reply.lastRound));
   console.log("");
   if (remaining > 0) {
     console.log(`${remaining} more unconfirmed round(s) follow. Read again after confirming.`);
@@ -117,6 +179,42 @@ async function read(id: string): Promise<number> {
   console.log("Confirm what you have read with:");
   console.log(`  nitpick ack ${id} through ${last}`);
   return 0;
+}
+
+async function show(id: string): Promise<number> {
+  const reply = await call({ cmd: "show", id });
+  console.log(String(reply.text));
+  return 0;
+}
+
+async function replyCommand(args: Parsed): Promise<number> {
+  const [id, thread, ...words] = args.positional;
+  if (!id || !thread || words.length === 0) {
+    throw new UsageError("usage: nitpick reply <id> <thread> [--seen <post>] [--resolve] <text|->");
+  }
+  const body = words.length === 1 && words[0] === "-" ? await readStdin() : words.join(" ");
+  const reply = await call({
+    cmd: "reply",
+    id,
+    thread,
+    body,
+    resolve: args.resolve,
+    ...(args.seen === undefined ? {} : { seen: args.seen }),
+  });
+  if (args.resolve && reply.resolved !== true) {
+    console.log(`Replied in thread ${thread}, but did NOT resolve it: ${String(reply.refusal)}`);
+  } else if (reply.resolved === true) {
+    console.log(`Replied in thread ${thread} and resolved it.`);
+  } else {
+    console.log(`Replied in thread ${thread}.`);
+  }
+  return 0;
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8").trim();
 }
 
 async function ackCommand(args: string[]): Promise<number> {
@@ -147,9 +245,9 @@ async function call(body: Record<string, unknown>) {
   return reply;
 }
 
-function one(args: string[], usage: string): string {
-  const [value] = args;
-  if (!value) throw new UsageError(`usage: nitpick ${usage}`);
+function one(args: Parsed, usage: string): string {
+  const [value] = args.positional;
+  if (!value || args.positional.length !== 1) throw new UsageError(`usage: nitpick ${usage}`);
   return value;
 }
 

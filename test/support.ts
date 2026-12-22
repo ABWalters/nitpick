@@ -85,22 +85,35 @@ export function http(
   headers: Record<string, string> = {},
 ): Promise<Http> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      { host: "127.0.0.1", port, path, method, headers },
-      (res) => {
-        let body = "";
-        res.setEncoding("utf8");
-        res.on("data", (chunk: string) => (body += chunk));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
-      },
-    );
+    const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => (body += chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+    });
     req.on("error", reject);
     req.end(payload);
   });
 }
 
+// A Send with one page-level note, the simplest round the browser can make.
 export function sendRound(port: number, token: string, id: string, note: string): Promise<Http> {
-  return http(port, "POST", `/s/${token}/rounds`, JSON.stringify({ id, note }), {
+  const body = {
+    id,
+    revision: 1,
+    posts: [
+      {
+        do: "start",
+        id: `post-${id}`,
+        thread: `thread-${id}`,
+        kind: "note",
+        anchor: { type: "page" },
+        body: note,
+      },
+    ],
+    answers: [],
+  };
+  return http(port, "POST", `/s/${token}/nitpick/rounds`, JSON.stringify(body), {
     "Content-Type": "application/json",
   });
 }

@@ -11,8 +11,10 @@
     "erasableSyntaxOnly": true,
     "isolatedModules": true,
     "skipLibCheck": true,
+    "jsx": "preserve",
+    "jsxImportSource": "solid-js",
     "rootDir": ".",
     "outDir": "dist"
   },
-  "include": ["core/**/*.ts", "browser/**/*.ts", "node/**/*.ts", "test/**/*.ts"]
+  "include": ["core/**/*.ts", "browser/**/*.{ts,tsx}", "node/**/*.ts", "test/**/*.ts"]
 }
