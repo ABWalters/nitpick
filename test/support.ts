@@ -163,7 +163,7 @@ export interface FakeTailscale {
 export async function fakeTailscale(
   dir: string,
   serveStatus: object,
-  options: { dnsName?: string; failServe?: boolean } = {},
+  options: { dnsName?: string; failServe?: boolean; serveOutput?: string } = {},
 ): Promise<FakeTailscale> {
   const bin = join(dir, "bin");
   const statusFile = join(dir, "serve-status.json");
@@ -174,7 +174,7 @@ export async function fakeTailscale(
   const pidFile = join(dir, "serve.pid");
   const serve = options.failServe
     ? `echo "serve: the feature is not enabled on this tailnet" >&2; exit 1`
-    : `echo $$ > "${pidFile}"; echo "Available within your tailnet: https://${dnsName.replace(/\.$/, "")}/"; exec -a "tailscale $*" sleep 3600`;
+    : `echo $$ > "${pidFile}"; echo "${options.serveOutput ?? `Available within your tailnet: https://${dnsName.replace(/\.$/, "")}/`}"; exec -a "tailscale $*" sleep 3600`;
   await writeFile(
     join(bin, "tailscale"),
     `#!/bin/bash

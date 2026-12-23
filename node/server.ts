@@ -24,7 +24,9 @@ import {
 } from "./tailscale.js";
 
 const SERVER_LOCK = "server.lock";
-const TAILSCALE_READY_MS = 3000; // a foreground serve that runs this long has started
+// tailscale must print this server's https address within this long, or the start fails. A login
+// URL while Serve is not enabled does not count, so this is the limit on waiting for the user.
+const TAILSCALE_READY_MS = 10000;
 const TAILSCALE_STOP_MS = 5000;
 const FREE_PORT_TRIES = 50;
 
@@ -66,13 +68,16 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   const script = await readFile(new URL("../browser/nitpick.js", import.meta.url), "utf8");
 
   // Checked before anything listens, so a refusal leaves nothing behind.
+  // A killed server may have left its serve running. Ending it is safe on every start, because
+  // reclaimOrphanServe acts only on the serve this state folder recorded.
+  const ended = await reclaimOrphanServe(config.stateDir);
+  if (ended !== undefined)
+    warn(`ended a tailscale serve on port ${ended} left by a killed server.`);
+
   let tailnet: string | undefined;
   let port = config.port;
   if (config.tailscale) {
     tailnet = await tailnetFor(config.host);
-    const ended = await reclaimOrphanServe(config.stateDir);
-    if (ended !== undefined)
-      warn(`ended a tailscale serve on port ${ended} left by a killed server.`);
     const used = await servedPorts(tailnet);
     if (port === 0) port = await freePort(used);
     const other = used.get(port);
@@ -104,7 +109,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   let serve: TailscaleServe | undefined;
   let agent: AgentSocket;
   try {
-    if (tailnet) serve = await startTailscaleServe(bound, config.stateDir, stop);
+    if (tailnet) serve = await startTailscaleServe(bound, tailnet, config.stateDir, stop);
     agent = await startAgentSocket(config.socketPath, ctx);
   } catch (err) {
     await serve?.stop();
@@ -170,19 +175,24 @@ interface TailscaleServe {
 }
 
 // Runs `tailscale serve` in the foreground: HTTPS on the tailnet, same port, to this server. Resolves
-// once it has started. If it ends later, the server stops too, so the mapping never outlives it.
-// The serve process is recorded, so a killed server's serve can be ended by a later command.
+// once tailscale prints this server's own https address. If it does not in time, or it exits first,
+// the start fails with its output, and no mapping is left. If it ends later, the server stops too,
+// so the mapping never outlives it. The serve process is recorded, so a killed server's serve can be
+// ended by a later command.
 function startTailscaleServe(
   port: number,
+  tailnet: string,
   stateDir: string,
   stopServer: () => void,
 ): Promise<TailscaleServe> {
   const target = `http://127.0.0.1:${port}`;
+  const address = `https://${tailnet}`;
   const child = spawn("tailscale", ["serve", `--https=${port}`, target], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
   let ready = false;
+  let timedOut = false;
   let stopping = false;
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   if (child.pid !== undefined) {
@@ -190,34 +200,47 @@ function startTailscaleServe(
   }
 
   return new Promise<TailscaleServe>((resolve, reject) => {
-    // Ready when the output names the https address, or when it has run for a few seconds.
+    let settled = false;
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void clearServeRecord(stateDir);
+      reject(new Error(message));
+    };
+    // Ready only when tailscale names this server's address. Other output, such as a login URL
+    // while Serve is not enabled, is shown but is not ready.
     const markReady = () => {
-      if (ready) return;
+      if (ready || settled) return;
       ready = true;
+      settled = true;
       clearTimeout(timer);
       resolve({
         stop: () => stopChild(child, exited, () => (stopping = true), stateDir),
       });
     };
-    const timer = setTimeout(markReady, TAILSCALE_READY_MS);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void stopChild(child, exited, () => (stopping = true), stateDir).then(() =>
+        fail(
+          `tailscale serve did not print ${address} within ${TAILSCALE_READY_MS / 1000}s, ` +
+            `so nothing is served. Its output: ${output.trim() || "(none)"}`,
+        ),
+      );
+    }, TAILSCALE_READY_MS);
     const relay = (chunk: Buffer) => {
       const text = chunk.toString();
       output += text;
       process.stderr.write(`nitpick: tailscale: ${text}`);
-      if (!ready && /https:\/\//.test(output)) markReady();
+      if (!ready && output.includes(address)) markReady();
     };
     child.stdout?.on("data", relay);
     child.stderr?.on("data", relay);
-    child.once("error", (err) => {
-      clearTimeout(timer);
-      void clearServeRecord(stateDir);
-      reject(new Error(`cannot run tailscale: ${err.message}`));
-    });
+    child.once("error", (err) => fail(`cannot run tailscale: ${err.message}`));
     child.once("exit", (code) => {
       if (!ready) {
-        clearTimeout(timer);
-        void clearServeRecord(stateDir);
-        reject(new Error(`tailscale serve exited with code ${code}: ${output.trim()}`));
+        // A timeout kills the child; its failure is reported once the kill has finished.
+        if (!timedOut) fail(`tailscale serve exited with code ${code}: ${output.trim()}`);
         return;
       }
       if (!stopping) {

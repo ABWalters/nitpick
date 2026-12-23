@@ -22,7 +22,7 @@ async function freePort(): Promise<number> {
 async function fakeFor(
   box: { env: Record<string, string> },
   serveStatus: object = {},
-  options: { failServe?: boolean; dnsName?: string } = {},
+  options: { failServe?: boolean; dnsName?: string; serveOutput?: string } = {},
 ): Promise<FakeTailscale> {
   const dir = join(dirname(box.env.XDG_STATE_HOME ?? ""), "fake-tailscale");
   return fakeTailscale(dir, serveStatus, options);
@@ -264,6 +264,51 @@ test("a serve left by a killed server is ended by the next stop, and nothing els
   assert.match(stopped.stdout, new RegExp(`Ended the tailscale serve on port ${port}`));
   assert.equal(await waitGone(servePid), true, "the orphaned serve was ended");
   assert.equal(existsSync(join(box.config.stateDir, "tailscale-serve.json")), false);
+});
+
+test("a serve that does not name this server's address fails the start, and is killed", async () => {
+  const box = await sandbox();
+  const login =
+    "Serve is not enabled on your tailnet. To enable it, visit: https://login.tailscale.com/f/serve?node=abc";
+  const fake = await fakeFor(box, {}, { serveOutput: login });
+  const env = { ...box.env, ...fake.env };
+  const run = await cli(["open", box.htmlFile, "--port", "auto", "--tailscale"], env);
+  assert.equal(run.code, 1);
+  assert.match(run.stderr, /did not print https:\/\/box\.example\.test within 10s/);
+  assert.match(run.stderr, /login\.tailscale\.com\/f\/serve/, "the output is shown to the user");
+  assert.equal(existsSync(join(box.config.stateDir, "agent.sock")), false, "no server was left");
+  assert.equal(existsSync(join(box.config.stateDir, "tailscale-serve.json")), false);
+  const servePid = Number(readFileSync(fake.pidFile, "utf8"));
+  assert.equal(await waitGone(servePid), true, "the serve process was killed");
+});
+
+test("every server start ends an orphaned serve, even without --tailscale", async () => {
+  const box = await sandbox();
+  const fake = await fakeFor(box);
+  const env = { ...box.env, ...fake.env };
+  const port = await freePort();
+  const opened = await cli(["open", box.htmlFile, "--port", String(port), "--tailscale"], env);
+  assert.equal(opened.code, 0, opened.stderr);
+  const serverPid = Number(readFileSync(join(box.config.stateDir, "server.lock"), "utf8"));
+  const servePid = Number(readFileSync(fake.pidFile, "utf8"));
+  process.kill(serverPid, "SIGKILL");
+  assert.equal(await waitGone(serverPid), true);
+  assert.equal(isAlive(servePid), true, "the serve outlives the killed server");
+
+  // A plain start, with no tailscale flag, runs in the background server, so its message is in
+  // the server log.
+  const plain = await cli(["open", box.htmlFile, "--port", "auto"], box.env);
+  try {
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.equal(await waitGone(servePid), true, "the orphaned serve was ended by the plain start");
+    const log = await readFile(join(box.config.stateDir, "server.log"), "utf8");
+    assert.match(
+      log,
+      new RegExp(`ended a tailscale serve on port ${port} left by a killed server`),
+    );
+  } finally {
+    await cli(["stop"], box.env);
+  }
 });
 
 test("compareVersions orders x.y.z versions", () => {
