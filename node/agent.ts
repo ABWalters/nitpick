@@ -14,6 +14,7 @@ import {
   ackRounds,
   agentReply,
   history,
+  linkTo,
   listPending,
   publish,
   publishRevision,
@@ -147,8 +148,13 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
           version: VERSION,
           origin: ctx.origin,
           port: ctx.port,
-          publicUrl: ctx.publicUrl ?? null,
+          host: ctx.host ?? null,
+          tailscale: ctx.tailscale,
         });
+      case "link": {
+        const url = linkTo(ctx, text(request, "id"));
+        return reply(socket, { ok: true, found: url !== undefined, url: url ?? null });
+      }
       case "stop":
         // Stops after the answer is written, so the answer is not cut off by the shutdown.
         socket.end(`${JSON.stringify({ ok: true, version: VERSION })}\n`, () => ctx.stop());

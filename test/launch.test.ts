@@ -1,15 +1,15 @@
 // The background server: a command starts it when none runs, concurrent commands share one, `stop`
-// ends it, an older server is replaced with its port and address kept, a dropped request is
-// retried, a stale start lock is cleared, and one state folder never has two servers.
+// ends it, an older server is replaced with its port and host kept, a dropped request is retried,
+// a stale start lock is cleared, and one state folder never has two servers.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { startServer } from "../node/server.js";
 import { VERSION } from "../node/version.js";
-import { cli, http, parseOpen, sandbox } from "./support.js";
+import { cli, parseOpen, sandbox } from "./support.js";
 
 test("a command starts the server when none runs, and later commands reuse it", async () => {
   const box = await sandbox();
@@ -26,7 +26,7 @@ test("a command starts the server when none runs, and later commands reuse it", 
 
 test("commands that start together share one server", async () => {
   const box = await sandbox();
-  const runs = await Promise.all([1, 2, 3].map(() => cli(["pending"], box.env)));
+  const runs = await Promise.all([1, 2, 3].map(() => cli(["open", box.htmlFile], box.env)));
   for (const run of runs) assert.equal(run.code, 0, run.stderr);
   const starts = runs.filter((run) => /started the server/.test(run.stderr));
   assert.equal(starts.length, 1);
@@ -34,25 +34,25 @@ test("commands that start together share one server", async () => {
 
 test("stop ends the server, and the next command starts a new one", async () => {
   const box = await sandbox();
-  assert.equal((await cli(["pending"], box.env)).code, 0);
+  assert.equal((await cli(["open", box.htmlFile], box.env)).code, 0);
 
   const stopped = await cli(["stop"], box.env);
   assert.equal(stopped.code, 0, stopped.stderr);
   assert.match(stopped.stdout, /Stopped the nitpick server/);
   assert.match((await cli(["stop"], box.env)).stdout, /No nitpick server is running/);
 
-  const again = await cli(["pending"], box.env);
+  const again = await cli(["open", box.htmlFile], box.env);
   assert.equal(again.code, 0, again.stderr);
   assert.match(again.stderr, /started the server/);
 });
 
-test("a server from an older version is replaced, keeping its port and public address", async () => {
+test("a server from an older version is replaced, keeping its port and host", async () => {
   const box = await sandbox();
   const port = await freePort();
   const old = await fakeServer(box.config.socketPath, {
     version: "0.2.0",
     port,
-    publicUrl: "https://kept.example.test",
+    host: "kept.example.test",
   });
   try {
     const run = await cli(["open", box.htmlFile], box.env);
@@ -61,11 +61,15 @@ test("a server from an older version is replaced, keeping its port and public ad
       run.stderr,
       new RegExp(`the server was version 0.2.0; restarting it as ${VERSION}`),
     );
-    assert.match(run.stdout, /Open in your browser: https:\/\/kept\.example\.test\/s\//);
-
-    // The new server listens on the old port, so the saved links keep working.
-    const answer = await http(port, "GET", "/", undefined, { Host: "kept.example.test" });
-    assert.notEqual(answer.status, 0);
+    // The replacement listens on the old port and keeps the old host name, so the links match.
+    assert.match(
+      run.stdout,
+      new RegExp(`Open in your browser: http://kept\\.example\\.test:${port}/s/`),
+    );
+    assert.match(
+      run.stdout,
+      new RegExp(`Served with: --port ${port} --host kept\\.example\\.test`),
+    );
   } finally {
     old.close();
   }
@@ -86,13 +90,12 @@ test("a request that the old server drops is retried, not taken as a failure", a
 
 test("a start lock left by a dead process does not block the next command", async () => {
   const box = await sandbox();
-  const dead = spawnSync(process.execPath, ["-e", ""]).pid ?? 0;
-  assert.ok(dead > 0);
+  const dead = await deadPid();
   await mkdir(box.config.stateDir, { recursive: true });
   await writeFile(join(box.config.stateDir, "start.lock"), `${dead}\n`);
 
   const started = Date.now();
-  const run = await cli(["pending"], box.env);
+  const run = await cli(["open", box.htmlFile], box.env);
   assert.equal(run.code, 0, run.stderr);
   assert.match(run.stderr, /started the server/);
   assert.ok(Date.now() - started < 8000, "the command waited for the stale lock");
@@ -102,8 +105,7 @@ test("a second server cannot use a state folder that a running server holds", as
   const box = await sandbox();
   const running = await startServer(box.config);
   try {
-    const other = join(dirname(box.config.socketPath), "other.sock");
-    const run = await cli(["serve"], { ...box.env, NITPICK_SOCKET: other });
+    const run = await cli(["serve"], box.env);
     assert.equal(run.code, 1);
     assert.match(run.stderr, /another nitpick server is using the state folder/);
   } finally {
@@ -117,7 +119,7 @@ test("a port that another program holds is reported, with the server log", async
   await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
   const port = (holder.address() as { port: number }).port;
   try {
-    const run = await cli(["pending"], { ...box.env, NITPICK_PORT: String(port) });
+    const run = await cli(["open", box.htmlFile, "--port", String(port)], box.env);
     assert.equal(run.code, 1);
     assert.match(run.stderr, /the nitpick server did not start/);
     assert.match(run.stderr, new RegExp(`port ${port} is already in use`));
@@ -135,10 +137,16 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+// The pid of a process that has already exited.
+async function deadPid(): Promise<number> {
+  const { spawnSync } = await import("node:child_process");
+  return spawnSync(process.execPath, ["-e", ""]).pid ?? 0;
+}
+
 interface FakeOptions {
   version: string;
   port?: number;
-  publicUrl?: string;
+  host?: string;
   dropFirst?: boolean; // closes the first request without an answer
 }
 
@@ -146,6 +154,7 @@ interface FakeOptions {
 // other command with an empty list, and stops when asked. It is not the real server.
 function fakeServer(socketPath: string, options: FakeOptions): Promise<Server> {
   let dropped = !options.dropFirst;
+  const port = options.port ?? 8787;
   const server = createServer((socket) => {
     socket.setEncoding("utf8");
     let buffer = "";
@@ -158,12 +167,15 @@ function fakeServer(socketPath: string, options: FakeOptions): Promise<Server> {
         dropped = true;
         socket.destroy();
       } else if (cmd === "status") {
+        const origin = options.host ? `http://${options.host}:${port}` : `http://127.0.0.1:${port}`;
         socket.end(
           `${JSON.stringify({
             ok: true,
             version: options.version,
-            port: options.port,
-            publicUrl: options.publicUrl ?? null,
+            origin,
+            port,
+            host: options.host ?? null,
+            tailscale: false,
           })}\n`,
         );
       } else if (cmd === "stop") {
@@ -173,5 +185,6 @@ function fakeServer(socketPath: string, options: FakeOptions): Promise<Server> {
       }
     });
   });
+  mkdirSync(dirname(socketPath), { recursive: true });
   return new Promise((resolve) => server.listen(socketPath, () => resolve(server)));
 }

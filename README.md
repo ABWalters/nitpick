@@ -2,10 +2,11 @@
 
 Feedback on an HTML page, sent back to the coding agent that made it.
 
-An agent publishes a page with `nitpick open`. The reviewer opens the link, comments on an element
-or a piece of text, answers the page's questions and presses Send. The comments are saved first.
-The agent then runs `nitpick wait`, reads the round, replies in each thread and confirms the round.
-Nothing is lost if the agent is busy or restarts.
+An agent runs `nitpick wait <file.html>`. That publishes the page, starts the server if it is not
+running, and prints the link. The reviewer opens the link, comments on an element or a piece of
+text, answers the page's questions and presses Send. The comments are saved first. The command then
+ends and names the next command: `nitpick read`, which the agent runs, replies in each thread and
+confirms the round. Nothing is lost if the agent is busy or restarts.
 
 Status: step 3 of the build, drawing. Element and text comments, drawings, questions, replies,
 resolve and Copy work on desktop and phone. Starting a turn in an idle session and hooks come
@@ -37,46 +38,55 @@ pnpm check        # typecheck (including the core folder rules), build and tests
 
 ## Run
 
-There is no server to start. The first command that needs it starts the server in the background.
-Its log is `server.log` in the state folder. `nitpick stop` stops it. A server from an older version
-is stopped and replaced the next time a command runs, on the same port and public address. `nitpick
-serve` runs the server in the foreground instead, for example under systemd (see
-`examples/nitpick.service`).
+There is no server to start by hand. A command that needs the server starts it in the background, with
+the flags it was given. The server's log is `server.log` in the state folder. `nitpick stop` stops
+it. A server from an older version is stopped and replaced the next time a command runs, with the
+same settings. `nitpick serve` runs the server in the foreground instead.
 
-One state folder has one server. A second server that points at the same folder refuses to start. A
-server that crashed leaves a lock, and the next server clears it once its process is gone.
+One state folder has one server. The agent socket is inside the state folder, so a second server
+for the same folder refuses to start. A server that crashed leaves a lock, and the next server clears
+it once its process is gone.
 
-From a checkout, run `pnpm run build` first, then `node dist/node/cli.js open board.html` in place of
+From a checkout, run `pnpm run build` first, then `node dist/node/cli.js wait board.html` in place of
 `nitpick`.
 
-## Other devices
+## Server flags
 
-To open the links on a phone, for example over Tailscale, run this once:
+Every server flag is on the command line. Nothing is saved between runs, and no environment variable
+changes the server.
 
-```sh
-nitpick setup
-```
+| Flag               | Meaning                                                                                                         |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `--port <n\|auto>` | Loopback port of the page server. `auto` picks a free port. Default `8787`.                                     |
+| `--host <name>`    | Host name used in links, and accepted by the server's Host and Origin checks. Links are `http://<name>:<port>`. |
+| `--tailscale`      | Serve the page server on this computer's tailnet name over HTTPS, with `tailscale serve`.                       |
 
-It asks for the address that other devices use and for the port, then saves them in
-`~/.config/nitpick/config.json`. With Tailscale, it can offer the name of this computer and can set
-up `tailscale serve`. It uses the port the server really uses, and the scheme and port of the
-address. It reads `tailscale serve status` first. It shows the exact command and runs it only after
-you say yes. It never replaces an existing Tailscale mapping: it stops and tells you what is there.
-The settings take effect when the server starts. Run `nitpick stop` if it is running. Without a
-terminal, pass `--url <https://...>`, `--clear-url` or `--port <number>` instead.
+Flags are given to `open`, `publish`, `wait` and `serve`. Without `--host` or `--tailscale`, links
+are for this computer only.
 
-The environment variables in [Settings](#settings) still override the saved values.
+A running server keeps its settings. A command that gives no flag uses the running server. A command
+that gives a flag the server does not have is refused, and the message names the server's flags.
+Run `nitpick stop` first, then run the command with the flags you want.
+
+With `--tailscale`, the server runs `tailscale serve --https=443` in the foreground, as its own child.
+The mapping ends with the server, so `nitpick stop` removes it. The name is this computer's tailnet
+name, so `--host` may be left out. If `--host` is given, it must be that name. The server never
+replaces an existing mapping on port 443. It stops with a message that says what is there, and
+`tailscale serve status` shows it. Remove a mapping yourself if it is stale.
+
+A link carries the flags that serve it. After `nitpick stop`, the same link works only when a server
+starts again with the same flags. The output of `open`, `publish` and `wait <file>` prints them.
 
 ## Commands
 
 | Command                                                               | Purpose                                                                                                  |
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `nitpick setup`                                                       | Save the address for other devices and the port. Asks, or takes `--url`, `--clear-url`, `--port`.        |
-| `nitpick stop`                                                        | Stop the background server.                                                                              |
-| `nitpick serve`                                                       | Run the page server in the foreground.                                                                   |
+| `nitpick wait <file.html> [files]`                                    | Publish the page (or a new version under the same link), print the link, wait for Send, then exit.       |
+| `nitpick wait <id>`                                                   | Exit with a notice once a round is unread. Returns at once if one is.                                    |
 | `nitpick open <file.html> [files]`                                    | Publish a page as a new session. Prints the link and the next command.                                   |
 | `nitpick publish <id> <file.html> [files]`                            | Publish a new version of a session. The link stays the same.                                             |
-| `nitpick wait <id>`                                                   | Exit with a notice once a round is unread. Returns at once if one is.                                    |
+| `nitpick serve`                                                       | Run the page server in the foreground.                                                                   |
+| `nitpick stop`                                                        | Stop the background server, and with it any `tailscale serve` mapping it made.                           |
 | `nitpick read <id>`                                                   | Print the rounds not yet confirmed, with each thread's target and reply commands. Does not confirm them. |
 | `nitpick show <id>`                                                   | Print the whole history of a session, confirmed or not. Use it after losing context.                     |
 | `nitpick reply <id> <thread> [--seen <post>] [--resolve] <text or ->` | Answer in a thread. `-` reads the text from stdin.                                                       |
@@ -255,23 +265,15 @@ that tarball and publishes it to GitHub Packages with `GITHUB_TOKEN`. A re-run i
 
 ## Settings
 
-Each setting comes from an environment variable, then from the setup file that `nitpick setup`
-writes, then from its default.
-
-| Variable             | Default                                | Meaning                                                                                                  |
-| -------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `NITPICK_PORT`       | `8787`                                 | Loopback port of the page server. `0` picks a free port.                                                 |
-| `NITPICK_PUBLIC_URL` | `http://127.0.0.1:<port>`              | Origin that browsers use. Set it when a reverse proxy serves the pages over HTTPS. Origin only, no path. |
-| `NITPICK_CONFIG`     | `$XDG_CONFIG_HOME/nitpick/config.json` | The setup file, with `publicUrl` and `port`.                                                             |
-| `NITPICK_STATE_DIR`  | `$XDG_STATE_HOME/nitpick`              | Sessions, page revisions and `server.log`.                                                               |
-| `NITPICK_SOCKET`     | `$XDG_RUNTIME_DIR/nitpick/agent.sock`  | Private socket used by the commands.                                                                     |
+Files live under `$XDG_STATE_HOME/nitpick` (default `~/.local/state/nitpick`): the sessions, the
+`server.log`, the agent socket and the record of which page file became which session. The
+commands read no other settings: no environment variable and no setup file.
 
 ## Reverse proxy
 
-The server listens on `127.0.0.1` only. Forward the origin's `/s/` paths and `/nitpick.js` to
-`127.0.0.1:<port>`. The toolbar sends to the page's own address, so no other path is needed.
-Set `NITPICK_PUBLIC_URL` to the origin that browsers use. Requests with any other Host or Origin
-are refused. Copy uses the clipboard, which browsers allow only on HTTPS.
+The server listens on `127.0.0.1` only. A reverse proxy in front of it is not supported by a flag in
+this version: links are `http://<host>:<port>`. Use `--tailscale` for HTTPS on a tailnet. Copy uses
+the clipboard, which browsers allow only on HTTPS.
 
 ## Decisions in this step
 
@@ -299,7 +301,7 @@ are refused. Copy uses the clipboard, which browsers allow only on HTTPS.
 - `browser/`: the public API (`connect`), picking, the toolbar and the bundled module `/nitpick.js`.
 - `node/`: the server, storage, the agent socket, input checks and the `nitpick` command.
 - `test/`: rules, and behaviour over HTTP and the command line.
-- `examples/`: an example page with its own UI, and an example systemd user unit (not installed).
+- `examples/`: an example page with its own UI.
 - `skills/nitpick/SKILL.md`: the loop for an agent.
 - `core/drawing.ts`: the limits for drawings, shared by the browser and the server.
 

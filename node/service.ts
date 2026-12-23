@@ -20,7 +20,8 @@ export interface Context {
   origin: string; // public origin, with no path
   stop: () => void; // asks the server to shut down, for `nitpick stop`
   port: number; // the loopback port the server listens on
-  publicUrl: string | undefined; // the address other devices use, when one is set
+  host: string | undefined; // the name in links, when one was given or taken from tailscale
+  tailscale: boolean; // whether the server runs tailscale serve for itself
 }
 
 export interface Published {
@@ -80,6 +81,12 @@ function preparePage(html: string, files: AssetFile[]): { warnings: string[] } {
 
 export function pageUrl(ctx: Context, stored: Stored): string {
   return `${ctx.origin}${sessionBase(stored)}`;
+}
+
+// The link of a session as this server gives it now. Undefined when there is no such session.
+export function linkTo(ctx: Context, id: string): string | undefined {
+  const stored = ctx.store.byId(id);
+  return stored ? pageUrl(ctx, stored) : undefined;
 }
 
 export function sessionBase(stored: Stored): string {

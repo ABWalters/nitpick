@@ -28,23 +28,18 @@ after(async () => {
   for (const env of sandboxEnvs) await cli(["stop"], env);
 });
 
+// A state folder of its own, under XDG_STATE_HOME. The only environment variable a test sets.
 export async function sandbox(): Promise<Sandbox> {
   const base = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir();
   const dir = await mkdtemp(join(base, "nitpick-test-"));
-  const stateDir = join(dir, "state");
-  const socketPath = join(dir, "agent.sock");
+  const stateDir = join(dir, "state", "nitpick");
+  const socketPath = join(stateDir, "agent.sock");
   const htmlFile = join(dir, "board.html");
   await writeFile(htmlFile, PAGE);
-  // Port 0 keeps a background server off the default port. The setup file is absent here.
-  const env = {
-    NITPICK_STATE_DIR: stateDir,
-    NITPICK_SOCKET: socketPath,
-    NITPICK_PORT: "0",
-    NITPICK_CONFIG: join(dir, "config.json"),
-  };
+  const env = { XDG_STATE_HOME: join(dir, "state") };
   sandboxEnvs.push(env);
   return {
-    config: { port: 0, publicUrl: undefined, stateDir, socketPath },
+    config: { port: 0, host: undefined, tailscale: false, stateDir, socketPath },
     env,
     htmlFile,
   };
@@ -56,11 +51,19 @@ export interface Run {
   stderr: string;
 }
 
+// The commands that start a server take flags. Tests give every one `--port auto`, so parallel
+// test files never fight over the default port, unless the test names a port itself.
+const START_COMMANDS = new Set(["open", "publish", "wait", "serve"]);
+export function withPort(args: string[]): string[] {
+  if (!START_COMMANDS.has(args[0] ?? "") || args.includes("--port")) return args;
+  return [...args, "--port", "auto"];
+}
+
 export function cli(args: string[], env: Record<string, string>): Promise<Run> {
   return new Promise((resolve) => {
     execFile(
       process.execPath,
-      [CLI, ...args],
+      [CLI, ...withPort(args)],
       { env: { ...process.env, ...env } },
       (error, stdout, stderr) => {
         const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
@@ -77,7 +80,9 @@ export interface Running {
 }
 
 export function startCli(args: string[], env: Record<string, string>): Running {
-  const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, ...env } });
+  const child = spawn(process.execPath, [CLI, ...withPort(args)], {
+    env: { ...process.env, ...env },
+  });
   let stdout = "";
   let stderr = "";
   child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
@@ -137,7 +142,7 @@ export function sendRound(port: number, token: string, id: string, note: string)
 
 // The parts a test needs from `nitpick open` output.
 export function parseOpen(stdout: string): { id: string; token: string } {
-  const id = /nitpick wait (\S+)/.exec(stdout)?.[1];
+  const id = /as session (\S+),/.exec(stdout)?.[1];
   const url = /Open in your browser: (\S+)/.exec(stdout)?.[1];
   const token = url ? new URL(url).pathname.split("/")[2] : undefined;
   if (!id || !token) throw new Error(`unexpected open output:\n${stdout}`);
@@ -146,27 +151,42 @@ export function parseOpen(stdout: string): { id: string; token: string } {
 
 // A stand-in for the tailscale command in a folder of its own. Its status is fixed, and every call
 // is logged, so a test can see whether `tailscale serve` was run and with which arguments.
+export interface FakeTailscale {
+  env: Record<string, string>;
+  log: string; // every call, one per line
+  pidFile: string; // the pid of the foreground serve, once it has started
+}
+
+// A stand-in for the tailscale command in a folder of its own. `serve status` prints serveStatus.
+// `serve <args>` runs in the foreground like the real one: it prints the https address and waits
+// until it is stopped. With failServe it exits at once instead.
 export async function fakeTailscale(
   dir: string,
   serveStatus: object,
-  dnsName = "box.example.test.",
-): Promise<{ env: Record<string, string>; log: string }> {
+  options: { dnsName?: string; failServe?: boolean } = {},
+): Promise<FakeTailscale> {
   const bin = join(dir, "bin");
   const statusFile = join(dir, "serve-status.json");
   const log = join(dir, "tailscale.log");
+  const dnsName = options.dnsName ?? "box.example.test.";
   await mkdir(bin, { recursive: true });
   await writeFile(statusFile, JSON.stringify(serveStatus));
+  const pidFile = join(dir, "serve.pid");
+  const serve = options.failServe
+    ? `echo "serve: the feature is not enabled on this tailnet" >&2; exit 1`
+    : `echo $$ > "${pidFile}"; echo "Available within your tailnet: https://${dnsName.replace(/\.$/, "")}/"; exec sleep 3600`;
   await writeFile(
     join(bin, "tailscale"),
     `#!/bin/sh
 echo "$*" >> "${log}"
 if [ "$1" = status ]; then echo '{"Self":{"DNSName":"${dnsName}"}}'; exit 0; fi
 if [ "$1" = serve ] && [ "$2" = status ]; then cat "${statusFile}"; exit 0; fi
+if [ "$1" = serve ]; then ${serve}; fi
 exit 0
 `,
     { mode: 0o755 },
   );
-  return { env: { PATH: `${bin}:${process.env.PATH ?? ""}` }, log };
+  return { env: { PATH: `${bin}:${process.env.PATH ?? ""}` }, log, pidFile };
 }
 
 export function delay(ms: number): Promise<void> {

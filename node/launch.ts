@@ -1,13 +1,14 @@
 // Finds the background server, or starts it, so no command needs a manual `nitpick serve`.
 // Only one command at a time starts or replaces a server: it holds start.lock in the state folder.
-// A server older than this install is stopped, and its port and public address are kept.
+// A running server keeps its settings. A flag that the command gives and the server does not have
+// is refused, with the server's settings, so the user can stop it first.
 import { spawn } from "node:child_process";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { request, ServerNotRunning, type Reply } from "./client.js";
-import type { Config } from "./config.js";
+import { defaultsFor, flagsOf, type Paths, type Requested, type Settings } from "./config.js";
 import { takeLock } from "./lock.js";
 import { compareVersions, VERSION } from "./version.js";
 
@@ -22,29 +23,39 @@ const PROBE_RETRY_MS = 2_000; // a server that drops a request mid-way gets this
 // The server could not be asked this time. It is not the same as no server.
 const UNKNOWN = Symbol("unknown");
 
+// A running server as its status reports it.
+export interface Running extends Settings {
+  origin: string;
+  version: string;
+}
+
 const OLD_SERVER = (socketPath: string) =>
   `a nitpick server from an older version is running on ${socketPath}, and this command cannot ` +
-  "stop it. Stop it where it was started (Ctrl-C in its terminal, or systemctl --user stop " +
-  "nitpick.service), then run the command again.";
+  "stop it. Stop it where it was started (Ctrl-C in its terminal, or nitpick stop), then run the " +
+  "command again.";
 
-// Makes sure a server of this version answers, starting or replacing one when needed.
-export async function ensureServer(config: Config): Promise<void> {
+// Makes sure a server answers with the settings the command asked for, starting one if needed.
+export async function ensureServer(paths: Paths, requested: Requested): Promise<Running> {
   const deadline = Date.now() + CALLER_MS;
   for (;;) {
-    const seen = await observe(config.socketPath);
+    const seen = await observe(paths.socketPath);
     if (seen !== UNKNOWN && seen !== undefined) {
-      const running = versionOf(seen, config);
-      const order = compareVersions(running, VERSION);
-      if (order >= 0) {
-        if (order > 0) warn(`the running server is version ${running}, newer than ${VERSION}.`);
-        return;
+      const running = statusOf(seen, paths);
+      if (compareVersions(running.version, VERSION) >= 0) {
+        const problem = conflictWith(requested, running);
+        if (problem) throw new Error(problem);
+        if (compareVersions(running.version, VERSION) > 0) {
+          warn(`the running server is version ${running.version}, newer than ${VERSION}.`);
+        }
+        return running;
       }
     }
     if (seen !== UNKNOWN) {
-      const lock = await takeLock(join(config.stateDir, START_LOCK));
+      const lock = await takeLock(join(paths.stateDir, START_LOCK));
       if (lock) {
         try {
-          if (await startUnderLock(config)) return;
+          const started = await startUnderLock(paths, requested);
+          if (started) return started;
         } finally {
           await lock.release();
         }
@@ -57,33 +68,63 @@ export async function ensureServer(config: Config): Promise<void> {
   }
 }
 
-// Under the start lock, looks again, then starts or replaces the server. False when the server
+// Under the start lock, looks again, then starts or replaces the server. Undefined when the server
 // could not be read, so the caller looks again.
-async function startUnderLock(config: Config): Promise<boolean> {
-  const seen = await observe(config.socketPath);
-  if (seen === UNKNOWN) return false;
-  if (seen === undefined) {
-    await launch(config, process.env);
-    return true;
+async function startUnderLock(paths: Paths, requested: Requested): Promise<Running | undefined> {
+  const seen = await observe(paths.socketPath);
+  if (seen === UNKNOWN) return undefined;
+  if (seen === undefined) return launch(paths, defaultsFor(requested));
+
+  const running = statusOf(seen, paths);
+  if (compareVersions(running.version, VERSION) >= 0) {
+    const problem = conflictWith(requested, running);
+    if (problem) throw new Error(problem);
+    return running; // a current server started while this command waited
   }
-  const running = versionOf(seen, config);
-  if (compareVersions(running, VERSION) >= 0) return true; // a current server started meanwhile
-  warn(`the server was version ${running}; restarting it as ${VERSION}.`);
-  await stopRunning(config);
-  await launch(config, inheritedEnv(seen));
-  return true;
+  // An older server is replaced with its own settings, unless the command asked for others.
+  const settings: Settings = {
+    port: requested.port === undefined || requested.port === "auto" ? running.port : requested.port,
+    host: requested.host ?? running.host,
+    tailscale: (requested.tailscale ?? false) || running.tailscale,
+  };
+  warn(`the server was version ${running.version}; restarting it as ${VERSION}.`);
+  await stopRunning(paths);
+  return launch(paths, settings);
+}
+
+// The message for a flag that the running server does not have. Undefined when all match.
+export function conflictWith(requested: Requested, running: Settings): string | undefined {
+  const asked: string[] = [];
+  let clash = false;
+  if (typeof requested.port === "number") {
+    asked.push(`--port ${requested.port}`);
+    clash ||= requested.port !== running.port;
+  }
+  if (requested.host !== undefined) {
+    asked.push(`--host ${requested.host}`);
+    clash ||= requested.host !== running.host;
+  }
+  if (requested.tailscale === true) {
+    asked.push("--tailscale");
+    clash ||= !running.tailscale;
+  }
+  if (!clash) return undefined;
+  return (
+    `a nitpick server is already running with ${flagsOf(running)}, and this command asked for ` +
+    `${asked.join(" ")}. Run nitpick stop, then run the command again.`
+  );
 }
 
 // Asks the running server to stop, and waits until its socket is gone. False when none runs.
-export async function stopRunning(config: Config): Promise<boolean> {
-  const reply = await probe(config.socketPath);
+export async function stopRunning(paths: Paths): Promise<boolean> {
+  const reply = await probe(paths.socketPath);
   if (!reply) return false;
-  versionOf(reply, config);
-  await request(config.socketPath, { cmd: "stop" }).catch(() => undefined);
+  statusOf(reply, paths);
+  await request(paths.socketPath, { cmd: "stop" }).catch(() => undefined);
   const deadline = Date.now() + STEP_MS;
   while (Date.now() < deadline) {
     // An error here means the socket is closing, so the server is still going down.
-    const alive = await probe(config.socketPath).then(
+    const alive = await probe(paths.socketPath).then(
       (found) => found !== undefined,
       () => true,
     );
@@ -116,34 +157,44 @@ async function observe(socketPath: string): Promise<Reply | undefined | typeof U
   }
 }
 
-// The version a running server reports. A server from before `status` refuses the command.
-function versionOf(reply: Reply, config: Config): string {
-  if (reply.ok !== true || typeof reply.version !== "string") {
-    throw new Error(OLD_SERVER(config.socketPath));
-  }
-  return reply.version;
+// The settings in a status reply. A server from before `status` refuses the command.
+function statusOf(reply: Reply, paths: Paths): Running {
+  const ok =
+    reply.ok === true &&
+    typeof reply.version === "string" &&
+    typeof reply.origin === "string" &&
+    typeof reply.port === "number" &&
+    typeof reply.tailscale === "boolean";
+  if (!ok) throw new Error(OLD_SERVER(paths.socketPath));
+  return {
+    version: reply.version as string,
+    origin: reply.origin as string,
+    port: reply.port as number,
+    host: typeof reply.host === "string" ? reply.host : undefined,
+    tailscale: reply.tailscale as boolean,
+  };
 }
 
-// The environment for a replacement: the old server's port and public address, so its pages keep
-// the same links. Other settings come from the command's environment and the setup file.
-function inheritedEnv(old: Reply): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  if (typeof old.port === "number" && old.port > 0) env.NITPICK_PORT = String(old.port);
-  if (typeof old.publicUrl === "string") env.NITPICK_PUBLIC_URL = old.publicUrl;
-  return env;
-}
-
-async function launch(config: Config, env: NodeJS.ProcessEnv): Promise<void> {
-  await mkdir(config.stateDir, { recursive: true, mode: 0o700 });
-  const logPath = join(config.stateDir, LOG_FILE);
+// Starts a server with these settings and waits until it answers. Returns its status.
+async function launch(paths: Paths, settings: Settings): Promise<Running> {
+  await mkdir(paths.stateDir, { recursive: true, mode: 0o700 });
+  const logPath = join(paths.stateDir, LOG_FILE);
   const log = openSync(logPath, "a", 0o600);
   writeSync(log, `--- ${new Date().toISOString()} starting nitpick ${VERSION}\n`);
   // Set once the new process exits or cannot start.
   const exit: { reason?: string } = {};
-  const child = spawn(process.execPath, [SERVE_SCRIPT, "serve"], {
+  const args = [
+    SERVE_SCRIPT,
+    "serve",
+    "--port",
+    settings.port === 0 ? "auto" : String(settings.port),
+  ];
+  if (settings.host) args.push("--host", settings.host);
+  if (settings.tailscale) args.push("--tailscale");
+  const child = spawn(process.execPath, args, {
     detached: true,
     stdio: ["ignore", log, log],
-    env,
+    env: process.env,
   });
   child.once("error", (err) => (exit.reason = err.message));
   child.once("exit", (code) => (exit.reason ??= `it exited with code ${code}`));
@@ -152,22 +203,19 @@ async function launch(config: Config, env: NodeJS.ProcessEnv): Promise<void> {
 
   const deadline = Date.now() + STEP_MS;
   while (Date.now() < deadline && exit.reason === undefined) {
-    if (await up(config.socketPath)) {
+    const seen = await observe(paths.socketPath);
+    if (seen !== undefined && seen !== UNKNOWN) {
       warn(`started the server in the background. Its log: ${logPath}`);
-      return;
+      return statusOf(seen, paths);
     }
     await sleep(POLL_MS);
   }
-  if (await up(config.socketPath)) return;
+  const seen = await observe(paths.socketPath);
+  if (seen !== undefined && seen !== UNKNOWN) return statusOf(seen, paths);
   const detail = exit.reason ? ` (${exit.reason})` : "";
   throw new Error(
     `the nitpick server did not start${detail}. Last lines of ${logPath}:\n${await logTail(logPath)}`,
   );
-}
-
-async function up(socketPath: string): Promise<boolean> {
-  const seen = await observe(socketPath);
-  return seen !== undefined && seen !== UNKNOWN;
 }
 
 // The lines of the last start, from its header line on.
