@@ -1,9 +1,10 @@
 // Starts the page server (HTTP on loopback) and the agent socket. Both share one store.
 // One server at a time may use a state folder: it holds server.lock there. With --tailscale it also
-// runs `tailscale serve` in the foreground as its child, so the mapping lasts as long as the server.
+// runs `tailscale serve` in the foreground as its child, on the same port over HTTPS, so the mapping
+// lasts as long as the server.
 import { readFile } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Config } from "./config.js";
@@ -14,11 +15,18 @@ import { takeLock, type Lock } from "./lock.js";
 import { allowedHosts } from "./security.js";
 import type { Context } from "./service.js";
 import { Store } from "./store.js";
-import { servedElsewhere, TAILSCALE_PORT, tailnetName } from "./tailscale.js";
+import {
+  clearServeRecord,
+  reclaimOrphanServe,
+  servedPorts,
+  tailnetName,
+  writeServeRecord,
+} from "./tailscale.js";
 
 const SERVER_LOCK = "server.lock";
 const TAILSCALE_READY_MS = 3000; // a foreground serve that runs this long has started
 const TAILSCALE_STOP_MS = 5000;
+const FREE_PORT_TRIES = 50;
 
 export interface RunningServer {
   port: number;
@@ -54,28 +62,41 @@ export async function startServer(
 
 async function listen(config: Config, options: ServerOptions, lock: Lock): Promise<RunningServer> {
   const warn = (message: string) => console.error(`nitpick: ${message}`);
-  // Checked before anything listens, so a refusal leaves nothing behind.
-  const tailnet = config.tailscale ? await tailscaleHost(config.host) : undefined;
   const store = await Store.open(config.stateDir, warn);
   const script = await readFile(new URL("../browser/nitpick.js", import.meta.url), "utf8");
-  const http = createHttpServer();
-  await listenLoopback(http, config.port);
-  const port = (http.address() as AddressInfo).port;
 
-  const host = tailnet ?? config.host;
-  const origin = tailnet
-    ? `https://${tailnet}${TAILSCALE_PORT === 443 ? "" : `:${TAILSCALE_PORT}`}`
-    : host
-      ? `http://${host}:${port}`
-      : `http://127.0.0.1:${port}`;
+  // Checked before anything listens, so a refusal leaves nothing behind.
+  let tailnet: string | undefined;
+  let port = config.port;
+  if (config.tailscale) {
+    tailnet = await tailnetFor(config.host);
+    const ended = await reclaimOrphanServe(config.stateDir);
+    if (ended !== undefined)
+      warn(`ended a tailscale serve on port ${ended} left by a killed server.`);
+    const used = await servedPorts(tailnet);
+    if (port === 0) port = await freePort(used);
+    const other = used.get(port);
+    if (other !== undefined) {
+      throw new Error(
+        `Tailscale already serves port ${port} on https://${tailnet}:${port} for ${other}. ` +
+          "Not replacing it. Use another --port, or --port auto. Look at the mappings with: " +
+          "tailscale serve status",
+      );
+    }
+  }
+
+  const http = createHttpServer();
+  await listenLoopback(http, port);
+  const bound = (http.address() as AddressInfo).port;
+  const origin = originOf(config.host, bound, tailnet);
   const stop = options.onStop ?? (() => {});
   const ctx: Context = {
     store,
     hub: new Hub(),
     origin,
     stop,
-    port,
-    host,
+    port: bound,
+    host: tailnet ?? config.host,
     tailscale: config.tailscale,
   };
   http.on("request", createHandler(ctx, allowedHosts(origin), script));
@@ -83,7 +104,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   let serve: TailscaleServe | undefined;
   let agent: AgentSocket;
   try {
-    if (tailnet) serve = await startTailscaleServe(port, stop);
+    if (tailnet) serve = await startTailscaleServe(bound, config.stateDir, stop);
     agent = await startAgentSocket(config.socketPath, ctx);
   } catch (err) {
     await serve?.stop();
@@ -91,9 +112,9 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     throw err;
   }
   return {
-    port,
+    port: bound,
     origin,
-    host,
+    host: ctx.host,
     tailscale: config.tailscale,
     socketPath: config.socketPath,
     async close() {
@@ -107,41 +128,66 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   };
 }
 
-// The tailnet name to serve on. A --host that is not that name is refused, and so is a mapping that
-// already exists: it is left alone.
-async function tailscaleHost(requested: string | undefined): Promise<string> {
+// The address that links use. With --tailscale it is the tailnet name on the server's port. With
+// --host as an address it is that address as given. With a name it is http://name:port, and your own
+// proxy must forward that name to the loopback port. Without --host it is the loopback address.
+export function originOf(
+  host: string | undefined,
+  port: number,
+  tailnet: string | undefined,
+): string {
+  if (tailnet) return `https://${tailnet}${port === 443 ? "" : `:${port}`}`;
+  if (host && /^https?:\/\//.test(host)) return host;
+  if (host) return `http://${host}:${port}`;
+  return `http://127.0.0.1:${port}`;
+}
+
+// With --tailscale the name is this computer's tailnet name, and --host may only repeat it.
+async function tailnetFor(requested: string | undefined): Promise<string> {
   const name = await tailnetName();
   if (requested !== undefined && requested !== name) {
     throw new Error(
-      `--host ${requested} is not this computer's tailnet name, ${name}. ` +
-        "With --tailscale, use that name or leave --host out.",
-    );
-  }
-  const other = await servedElsewhere(name);
-  if (other !== undefined) {
-    throw new Error(
-      `Tailscale already serves https://${name} for ${other}. Not replacing it. ` +
-        "Look at it with: tailscale serve status. Remove it yourself if it is stale.",
+      `with --tailscale, --host must be this computer's tailnet name, ${name}, or be left out`,
     );
   }
   return name;
+}
+
+// A loopback port that tailscale does not already use. The port is free when it was checked.
+async function freePort(used: Map<number, string>): Promise<number> {
+  for (let attempt = 0; attempt < FREE_PORT_TRIES; attempt++) {
+    const probe = createNetServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    if (!used.has(port)) return port;
+  }
+  throw new Error("no free port that tailscale does not already use. Try again or pick --port.");
 }
 
 interface TailscaleServe {
   stop(): Promise<void>;
 }
 
-// Runs `tailscale serve` in the foreground for this port. Resolves once it has started. If it
-// ends later, the server stops too, so the mapping never outlives it.
-function startTailscaleServe(port: number, stopServer: () => void): Promise<TailscaleServe> {
+// Runs `tailscale serve` in the foreground: HTTPS on the tailnet, same port, to this server. Resolves
+// once it has started. If it ends later, the server stops too, so the mapping never outlives it.
+// The serve process is recorded, so a killed server's serve can be ended by a later command.
+function startTailscaleServe(
+  port: number,
+  stateDir: string,
+  stopServer: () => void,
+): Promise<TailscaleServe> {
   const target = `http://127.0.0.1:${port}`;
-  const child = spawn("tailscale", ["serve", `--https=${TAILSCALE_PORT}`, target], {
+  const child = spawn("tailscale", ["serve", `--https=${port}`, target], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
   let ready = false;
   let stopping = false;
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  if (child.pid !== undefined) {
+    void writeServeRecord(stateDir, { serverPid: process.pid, childPid: child.pid, port });
+  }
 
   return new Promise<TailscaleServe>((resolve, reject) => {
     // Ready when the output names the https address, or when it has run for a few seconds.
@@ -149,7 +195,9 @@ function startTailscaleServe(port: number, stopServer: () => void): Promise<Tail
       if (ready) return;
       ready = true;
       clearTimeout(timer);
-      resolve({ stop: () => stopChild(child, exited, () => (stopping = true)) });
+      resolve({
+        stop: () => stopChild(child, exited, () => (stopping = true), stateDir),
+      });
     };
     const timer = setTimeout(markReady, TAILSCALE_READY_MS);
     const relay = (chunk: Buffer) => {
@@ -162,16 +210,19 @@ function startTailscaleServe(port: number, stopServer: () => void): Promise<Tail
     child.stderr?.on("data", relay);
     child.once("error", (err) => {
       clearTimeout(timer);
+      void clearServeRecord(stateDir);
       reject(new Error(`cannot run tailscale: ${err.message}`));
     });
     child.once("exit", (code) => {
       if (!ready) {
         clearTimeout(timer);
+        void clearServeRecord(stateDir);
         reject(new Error(`tailscale serve exited with code ${code}: ${output.trim()}`));
         return;
       }
       if (!stopping) {
         process.stderr.write("nitpick: tailscale serve stopped, so the server stops too\n");
+        void clearServeRecord(stateDir);
         stopServer();
       }
     });
@@ -183,20 +234,23 @@ async function stopChild(
   child: ChildProcess,
   exited: Promise<void>,
   mark: () => void,
+  stateDir: string,
 ): Promise<void> {
   mark();
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.kill("SIGINT");
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => resolve("late"), TAILSCALE_STOP_MS);
-  });
-  const outcome = await Promise.race([exited.then(() => "done" as const), late]);
-  clearTimeout(timer); // a timer left running would keep the process alive for its full length
-  if (outcome === "late") {
-    child.kill("SIGKILL");
-    await exited;
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill("SIGINT");
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => resolve("late"), TAILSCALE_STOP_MS);
+    });
+    const outcome = await Promise.race([exited.then(() => "done" as const), late]);
+    clearTimeout(timer); // a timer left running would keep the process alive for its full length
+    if (outcome === "late") {
+      child.kill("SIGKILL");
+      await exited;
+    }
   }
+  await clearServeRecord(stateDir);
 }
 
 function listenLoopback(server: Server, port: number): Promise<void> {

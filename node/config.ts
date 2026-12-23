@@ -62,10 +62,27 @@ export function parsePort(value: string): number {
 // A host name only: letters, digits, dots and dashes. No scheme, port or path.
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 
+// A name, or an address used as given: https://box.example.test or https://box.example.test:8443.
 export function hostOf(value: string): string {
+  if (/^https?:\/\//i.test(value)) {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      throw new Error(`--host ${value} is not a valid address`);
+    }
+    if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
+      throw new Error(
+        "--host as an address must be the origin only, such as https://box.example.test",
+      );
+    }
+    return url.origin;
+  }
   const host = value.toLowerCase();
   if (!HOST.test(host)) {
-    throw new Error(`--host must be a host name such as box.example.test, not ${value}`);
+    throw new Error(
+      `--host must be a host name such as box.example.test, or an address such as https://box.example.test`,
+    );
   }
   return host;
 }

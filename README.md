@@ -55,24 +55,38 @@ From a checkout, run `pnpm run build` first, then `node dist/node/cli.js wait bo
 Every server flag is on the command line. Nothing is saved between runs, and no environment variable
 changes the server.
 
-| Flag               | Meaning                                                                                                         |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `--port <n\|auto>` | Loopback port of the page server. `auto` picks a free port. Default `8787`.                                     |
-| `--host <name>`    | Host name used in links, and accepted by the server's Host and Origin checks. Links are `http://<name>:<port>`. |
-| `--tailscale`      | Serve the page server on this computer's tailnet name over HTTPS, with `tailscale serve`.                       |
+| Flag          | Meaning                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------- |
+| `--port <n    | auto>`                                                                                  | Loopback port of the page server. `auto` picks a free port. Default `8787`. With `--tailscale`, the same number is the tailnet HTTPS port.                               |
+| `--host <name | https://origin>`                                                                        | The name or address used in links, and accepted by the Host check. A name gives `http://<name>:<port>`. An address is used as given, such as `https://box.example.test`. |
+| `--tailscale` | Serve this computer's tailnet name over HTTPS on the same port, with `tailscale serve`. |
 
 Flags are given to `open`, `publish`, `wait` and `serve`. Without `--host` or `--tailscale`, links
 are for this computer only.
 
+**`--host` without `--tailscale`** does not start HTTPS or a proxy. A name gives links to
+`http://<name>:<port>`, so your own proxy must forward that name to `127.0.0.1:<port>`. For HTTPS
+through your own proxy, give the address the proxy serves: `--host https://pages.example.test`. The
+link is then that address with the page path, and the Host check accepts its host name.
+
+**`--tailscale`** serves the server's port over HTTPS on this computer's tailnet name, in the
+foreground, as the server's own child. So `--port 8797 --tailscale` gives
+`https://<name>:8797`, and `--port auto` picks a port that tailscale does not use. The mapping ends
+with the server. Use `--host` only with the tailnet name, or leave it out. The server never replaces
+an existing mapping. It refuses, names what is there, and changes nothing. Remove a mapping yourself
+with `tailscale serve status` to look and `tailscale serve --https=<port> off` to remove one of
+yours.
+
+**A killed server.** If the server is killed with SIGKILL, it cannot stop its serve, so the serve
+keeps its mapping for a while. The next command that starts a server with `--tailscale`, or
+`nitpick stop`, ends that serve. It acts only on the serve that the server recorded in
+`tailscale-serve.json` in the state folder, and only when that server is gone and the process still
+runs with the recorded port. Until one of those commands runs, the mapping still answers, and it
+returns errors because its server is gone.
+
 A running server keeps its settings. A command that gives no flag uses the running server. A command
 that gives a flag the server does not have is refused, and the message names the server's flags.
 Run `nitpick stop` first, then run the command with the flags you want.
-
-With `--tailscale`, the server runs `tailscale serve --https=443` in the foreground, as its own child.
-The mapping ends with the server, so `nitpick stop` removes it. The name is this computer's tailnet
-name, so `--host` may be left out. If `--host` is given, it must be that name. The server never
-replaces an existing mapping on port 443. It stops with a message that says what is there, and
-`tailscale serve status` shows it. Remove a mapping yourself if it is stale.
 
 A link carries the flags that serve it. After `nitpick stop`, the same link works only when a server
 starts again with the same flags. The output of `open`, `publish` and `wait <file>` prints them.
@@ -271,9 +285,10 @@ commands read no other settings: no environment variable and no setup file.
 
 ## Reverse proxy
 
-The server listens on `127.0.0.1` only. A reverse proxy in front of it is not supported by a flag in
-this version: links are `http://<host>:<port>`. Use `--tailscale` for HTTPS on a tailnet. Copy uses
-the clipboard, which browsers allow only on HTTPS.
+The server listens on `127.0.0.1` only. Put your proxy in front of it, forward the host name or
+address you gave to `--host` to `127.0.0.1:<port>`, and give that same `--host` to nitpick. The
+proxy must forward the `/s/` paths and `/nitpick.js`. Copy uses the clipboard, which browsers allow
+only on HTTPS.
 
 ## Decisions in this step
 

@@ -174,10 +174,10 @@ export async function fakeTailscale(
   const pidFile = join(dir, "serve.pid");
   const serve = options.failServe
     ? `echo "serve: the feature is not enabled on this tailnet" >&2; exit 1`
-    : `echo $$ > "${pidFile}"; echo "Available within your tailnet: https://${dnsName.replace(/\.$/, "")}/"; exec sleep 3600`;
+    : `echo $$ > "${pidFile}"; echo "Available within your tailnet: https://${dnsName.replace(/\.$/, "")}/"; exec -a "tailscale $*" sleep 3600`;
   await writeFile(
     join(bin, "tailscale"),
-    `#!/bin/sh
+    `#!/bin/bash
 echo "$*" >> "${log}"
 if [ "$1" = status ]; then echo '{"Self":{"DNSName":"${dnsName}"}}'; exit 0; fi
 if [ "$1" = serve ] && [ "$2" = status ]; then cat "${statusFile}"; exit 0; fi

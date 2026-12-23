@@ -27,7 +27,10 @@ You publish the page, wait for a round, read it, reply in each thread and confir
    - No flag: the link works on this computer only. Use this when the user reviews on this computer.
    - `--tailscale`: the link works on the user's tailnet, for example from a phone. Use it when the
      user asks to view the page from another device. It needs Tailscale running on this computer.
-   - `--host <name>`: the name used in links. Only for a name that the user has set up.
+     The link uses the server's port over HTTPS, so pick a port tailscale does not use, or pass
+     `--port auto`.
+   - `--host <name|https://origin>`: the name or address used in links. Only for a proxy the user
+     has set up. Without `--tailscale`, the proxy must forward that name to the loopback port.
    - `--port <n>` or `--port auto`: a fixed port, or any free one. The default is 8787. Use `auto`
      when 8787 is busy.
      A running server keeps its flags. If a command asks for a flag the running server does not have,

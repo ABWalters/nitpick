@@ -18,6 +18,7 @@ import { gatherFiles, type WireFile } from "./files.js";
 import { ensureServer, stopRunning, type Running } from "./launch.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { startServer } from "./server.js";
+import { reclaimOrphanServe } from "./tailscale.js";
 import { hashPage, recordSource, sourceOf } from "./sources.js";
 import { VERSION } from "./version.js";
 
@@ -36,10 +37,16 @@ const USAGE = `usage:
   nitpick stop                                 stop the background server
 
 server flags (open, publish, wait, serve):
-  --port <n|auto>   loopback port of the page server; auto picks a free one (default 8787)
-  --host <name>     host name used in links and accepted by the server's Host checks
-  --tailscale       serve through this computer's tailnet name, with tailscale serve running
-                    in the foreground as the server's child (the mapping ends with the server)
+  --port <n|auto>  loopback port of the page server; auto picks a free one (default 8787).
+                   With --tailscale, the same number is the tailnet HTTPS port.
+  --host <name|https://origin>
+                   the name or address used in links and accepted by the Host check. A name
+                   gives http://<name>:<port>: without --tailscale, your own proxy must forward
+                   that name to 127.0.0.1:<port>. An address is used as given.
+  --tailscale      serve this computer's tailnet name over HTTPS on the same port, with
+                   tailscale serve in the foreground as the server's child. It ends with the
+                   server, and it never replaces an existing mapping. auto picks a port that
+                   tailscale does not use.
   Without --host or --tailscale, links are on this computer only. A running server keeps its
   flags: a flag that differs from them is refused until nitpick stop.
 
@@ -163,8 +170,13 @@ async function serve(args: Parsed): Promise<number> {
 }
 
 async function stop(): Promise<number> {
-  const stopped = await stopRunning(pathsFrom(process.env));
+  const paths = pathsFrom(process.env);
+  const stopped = await stopRunning(paths);
   console.log(stopped ? "Stopped the nitpick server." : "No nitpick server is running.");
+  const ended = await reclaimOrphanServe(paths.stateDir);
+  if (ended !== undefined) {
+    console.log(`Ended the tailscale serve on port ${ended} that a killed server left behind.`);
+  }
   return 0;
 }
 

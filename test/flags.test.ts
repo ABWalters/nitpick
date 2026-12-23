@@ -1,11 +1,12 @@
-// Server flags: what they accept, how a running server keeps its settings, and how --tailscale
-// runs `tailscale serve` in the foreground for the server and removes it when the server stops.
+// Server flags: what they accept, how a running server keeps its settings, how --host names a host or
+// an origin, and how --tailscale serves the server's own port over HTTPS in the foreground.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { isAlive } from "../node/tailscale.js";
 import { compareVersions } from "../node/version.js";
 import { cli, fakeTailscale, http, sandbox, type FakeTailscale } from "./support.js";
 
@@ -29,11 +30,7 @@ async function fakeFor(
 
 async function waitGone(pid: number): Promise<boolean> {
   for (let i = 0; i < 50; i++) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return true;
-    }
+    if (!isAlive(pid)) return true;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return false;
@@ -49,6 +46,13 @@ test("a bad port or host is refused, and a flag on a command without one is a us
   assert.equal(host.code, 1);
   assert.match(host.stderr, /--host must be a host name/);
 
+  const address = await cli(
+    ["open", box.htmlFile, "--host", "https://box.example.test/x"],
+    box.env,
+  );
+  assert.equal(address.code, 1);
+  assert.match(address.stderr, /must be the origin only/);
+
   const misuse = await cli(["read", "abc123", "--port", "8787"], box.env);
   assert.equal(misuse.code, 2);
   assert.match(misuse.stderr, /the server flags are for open, publish, wait and serve/);
@@ -60,7 +64,7 @@ test("the setup command is gone: nothing is saved between runs", async () => {
   assert.equal(run.code, 2);
 });
 
-test("a host flag names the links and is accepted by the Host check", async () => {
+test("a host name names the links and is accepted by the Host check", async () => {
   const box = await sandbox();
   const opened = await cli(["open", box.htmlFile, "--host", "box.local"], box.env);
   try {
@@ -70,10 +74,30 @@ test("a host flag names the links and is accepted by the Host check", async () =
     assert.match(url, new RegExp(`^http://box\\.local:${port}/s/`));
 
     const path = new URL(url).pathname;
-    const answer = await http(port, "GET", path, undefined, { Host: "box.local" });
-    assert.equal(answer.status, 200);
-    const foreign = await http(port, "GET", path, undefined, { Host: "evil.example" });
-    assert.equal(foreign.status, 403);
+    assert.equal((await http(port, "GET", path, undefined, { Host: "box.local" })).status, 200);
+    assert.equal((await http(port, "GET", path, undefined, { Host: "evil.example" })).status, 403);
+  } finally {
+    await cli(["stop"], box.env);
+  }
+});
+
+test("a host address is used verbatim in links, for a proxy that serves it over HTTPS", async () => {
+  const box = await sandbox();
+  const opened = await cli(
+    ["open", box.htmlFile, "--host", "https://box.example.test:8443", "--port", "auto"],
+    box.env,
+  );
+  try {
+    assert.equal(opened.code, 0, opened.stderr);
+    assert.match(opened.stdout, /Open in your browser: https:\/\/box\.example\.test:8443\/s\//);
+    assert.match(opened.stdout, /Served with: --port \d+ --host https:\/\/box\.example\.test:8443/);
+    const port = Number(/--port (\d+)/.exec(opened.stdout)?.[1]);
+    const path = new URL(/Open in your browser: (\S+)/.exec(opened.stdout)?.[1] ?? "").pathname;
+    // The Host check accepts the address's host name, as the proxy sends it.
+    assert.equal(
+      (await http(port, "GET", path, undefined, { Host: "box.example.test" })).status,
+      200,
+    );
   } finally {
     await cli(["stop"], box.env);
   }
@@ -92,27 +116,34 @@ test("a running server keeps its settings: omitted flags accept it, other flags 
 
     const other = await cli(["open", box.htmlFile, "--host", "box.local"], box.env);
     assert.equal(other.code, 1);
-    assert.match(other.stderr, new RegExp(`already running with --port ${port}`));
+    assert.match(other.stderr, new RegExp(`already running with --port ${port},`));
     assert.match(other.stderr, /Run nitpick stop, then run the command again/);
   } finally {
     await cli(["stop"], box.env);
   }
 });
 
-test("--tailscale runs tailscale serve in the foreground, and stop removes that mapping", async () => {
+test("--tailscale serves the server's port over HTTPS, in the foreground, and stop removes it", async () => {
   const box = await sandbox();
   const fake = await fakeFor(box);
   const env = { ...box.env, ...fake.env };
-  const opened = await cli(["open", box.htmlFile, "--tailscale"], env);
+  const port = await freePort();
+  const opened = await cli(["open", box.htmlFile, "--port", String(port), "--tailscale"], env);
   assert.equal(opened.code, 0, opened.stderr);
-  assert.match(opened.stdout, /Open in your browser: https:\/\/box\.example\.test\/s\//);
-  const port = Number(/Served with: --port (\d+)/.exec(opened.stdout)?.[1]);
-  assert.ok(port > 0);
-  assert.match(opened.stdout, /Served with: --port \d+ --host box\.example\.test --tailscale/);
+  assert.match(
+    opened.stdout,
+    new RegExp(`Open in your browser: https://box\\.example\\.test:${port}/s/`),
+  );
+  assert.match(
+    opened.stdout,
+    new RegExp(`Served with: --port ${port} --host box\\.example\\.test --tailscale`),
+  );
 
   const calls = (await readFile(fake.log, "utf8")).split("\n");
-  const serve = calls.find((line) => line.startsWith("serve --https"));
-  assert.equal(serve, `serve --https=443 http://127.0.0.1:${port}`, "foreground, no --bg");
+  assert.ok(
+    calls.includes(`serve --https=${port} http://127.0.0.1:${port}`),
+    "foreground, same port",
+  );
   assert.ok(!calls.some((line) => line.includes("--bg")), "no background serve");
 
   const pid = Number(readFileSync(fake.pidFile, "utf8"));
@@ -121,21 +152,57 @@ test("--tailscale runs tailscale serve in the foreground, and stop removes that 
   assert.equal(await waitGone(pid), true, "the serve process ends with the server");
 });
 
-test("--tailscale never replaces an existing mapping, and changes nothing", async () => {
+test("--port auto with --tailscale picks a port and serves it on the same HTTPS port", async () => {
   const box = await sandbox();
+  const fake = await fakeFor(box);
+  const env = { ...box.env, ...fake.env };
+  const opened = await cli(["open", box.htmlFile, "--tailscale", "--port", "auto"], env);
+  try {
+    assert.equal(opened.code, 0, opened.stderr);
+    const port = Number(/Served with: --port (\d+)/.exec(opened.stdout)?.[1]);
+    assert.ok(port > 0);
+    assert.match(opened.stdout, new RegExp(`https://box\\.example\\.test:${port}/s/`));
+    assert.ok((await readFile(fake.log, "utf8")).includes(`serve --https=${port} `));
+  } finally {
+    await cli(["stop"], env);
+  }
+});
+
+test("--tailscale never replaces an existing mapping on its port, and changes nothing", async () => {
+  const box = await sandbox();
+  const port = await freePort();
   const existing = {
-    Web: { "box.example.test:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } } },
+    Web: {
+      [`box.example.test:${port}`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } },
+    },
   };
   const fake = await fakeFor(box, existing);
-  const run = await cli(["open", box.htmlFile, "--tailscale"], { ...box.env, ...fake.env });
+  const run = await cli(["open", box.htmlFile, "--port", String(port), "--tailscale"], {
+    ...box.env,
+    ...fake.env,
+  });
   assert.equal(run.code, 1);
   assert.match(
     run.stderr,
-    /Tailscale already serves https:\/\/box\.example\.test for http:\/\/127\.0\.0\.1:9999/,
+    new RegExp(
+      `Tailscale already serves port ${port} on https://box\\.example\\.test:${port} for http://127\\.0\\.0\\.1:9999`,
+    ),
   );
   assert.match(run.stderr, /Not replacing it/);
   assert.doesNotMatch(await readFile(fake.log, "utf8"), /^serve --https/m);
   assert.equal(existsSync(join(box.config.stateDir, "agent.sock")), false, "no server was left");
+});
+
+test("--tailscale refuses a port that a TCP service already uses on the tailnet", async () => {
+  const box = await sandbox();
+  const port = await freePort();
+  const fake = await fakeFor(box, { TCP: { [String(port)]: { HTTPS: true } } });
+  const run = await cli(["open", box.htmlFile, "--port", String(port), "--tailscale"], {
+    ...box.env,
+    ...fake.env,
+  });
+  assert.equal(run.code, 1);
+  assert.match(run.stderr, /for a TCP service/);
 });
 
 test("--host with --tailscale must be the tailnet name", async () => {
@@ -148,7 +215,7 @@ test("--host with --tailscale must be the tailnet name", async () => {
   assert.equal(run.code, 1);
   assert.match(
     run.stderr,
-    /--host other\.example\.test is not this computer's tailnet name, box\.example\.test/,
+    /with --tailscale, --host must be this computer's tailnet name, box\.example\.test/,
   );
 });
 
@@ -176,6 +243,27 @@ test("--tailscale is refused while a server without it is running", async () => 
   } finally {
     await cli(["stop"], box.env);
   }
+});
+
+test("a serve left by a killed server is ended by the next stop, and nothing else is touched", async () => {
+  const box = await sandbox();
+  const fake = await fakeFor(box);
+  const env = { ...box.env, ...fake.env };
+  const port = await freePort();
+  const opened = await cli(["open", box.htmlFile, "--port", String(port), "--tailscale"], env);
+  assert.equal(opened.code, 0, opened.stderr);
+
+  // The server's pid is in its lock file. SIGKILL gives it no chance to stop its serve.
+  const serverPid = Number(readFileSync(join(box.config.stateDir, "server.lock"), "utf8"));
+  const servePid = Number(readFileSync(fake.pidFile, "utf8"));
+  process.kill(serverPid, "SIGKILL");
+  assert.equal(await waitGone(serverPid), true);
+  assert.equal(isAlive(servePid), true, "the serve outlives the killed server");
+
+  const stopped = await cli(["stop"], env);
+  assert.match(stopped.stdout, new RegExp(`Ended the tailscale serve on port ${port}`));
+  assert.equal(await waitGone(servePid), true, "the orphaned serve was ended");
+  assert.equal(existsSync(join(box.config.stateDir, "tailscale-serve.json")), false);
 });
 
 test("compareVersions orders x.y.z versions", () => {
