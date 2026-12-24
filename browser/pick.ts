@@ -1,7 +1,7 @@
 // Element picking: the reviewer hovers (mouse) or taps (touch) a part of the page and the click
 // is taken by nitpick, not by the page. Escape cancels. Works the same on phones.
 import type { Ref } from "../core/types.js";
-import { captureElement, targetElementOf } from "../anchors/elements.js";
+import { captureTarget, targetElementOf } from "../anchors/elements.js";
 import { fromUi, uiRoot } from "./host.js";
 
 export interface Pick {
@@ -55,7 +55,7 @@ export function pickElement(): Pick {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
     try {
-      finish({ ref: captureElement(target, body) });
+      finish({ ref: captureTarget(target, body).ref });
     } catch (error) {
       finish({ error: error instanceof Error ? error : new Error(String(error)) });
     }
