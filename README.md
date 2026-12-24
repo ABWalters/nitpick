@@ -127,6 +127,13 @@ Names `nitpick/` and `v/` at the top of a page's files are reserved for the serv
 read. `reply --resolve` is refused when the reviewer wrote again after that post. The reply is
 still kept, and the command says so. Read the new post, then reply again.
 
+## The toolbar
+
+Each comment is a numbered pin on the page. One pill at the bottom right names the next step: an
+unanswered question or an agent's reply, Send, or a new version. Tap a block (hover it with a mouse)
+or select text to comment on it, or press Comment and pick several. Drawing is inside Comment. All
+colours are tokens in `browser/tokens.ts`.
+
 ## Browser API
 
 A published page gets the default toolbar. A page can draw its own UI instead. It sets
@@ -144,6 +151,10 @@ fb.reply(threadId, "Done");
 fb.resolve(threadId);
 const result = await fb.send(); // { ok: true, round } or { ok: false, error }
 await fb.copy(); // unsent comments, or else the last round
+const known = fb.fromElement(element); // an anchor for a part you already have
+fb.locate(anchor); // { status: "available", target } or "missing" / "ambiguous" / "unsupported"
+fb.edit(draftId, { kind: "note", body: "Shorter" }); // an unsent comment keeps its thread
+fb.unsend(); // only when getSnapshot().send.rejected: otherwise the server may have the round
 fb.subscribe(() => render(fb.getSnapshot()));
 ```
 
@@ -293,8 +304,8 @@ the clipboard, which browsers allow only on HTTPS.
 
 - **Viewport tag.** A served page without a `<meta name="viewport">` tag gets one. Without it, a
   phone draws the page at desktop width and shrinks the toolbar. The file on disk is not changed.
-- **Toolbar placement.** The toolbar follows the visible part of the page, so it stays on screen
-  when a wide page is scrolled sideways.
+- **Toolbar placement.** The toolbar and its pins follow the visible part of the page, so they
+  stay on screen when a wide page is scrolled sideways.
 - **Drawing layer.** The drawing layer exists only while a drawing is open, so pages scroll normally
   otherwise. Pointer events are used for mouse, pen and touch alike. `touch-action: none` on the
   layer stops the browser from scrolling during a stroke.

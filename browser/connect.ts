@@ -11,9 +11,10 @@ import { threadsOf, type Thread } from "../core/threads.js";
 import { rounds } from "../core/session.js";
 import type { Anchor, Answer, Kind, Post, Session } from "../core/types.js";
 import { answerKey, askElement, askElements, applyAnswer, chosenOf, readAnswer } from "./asks.js";
+import { captureTarget } from "../anchors/elements.js";
 import { captureText } from "../anchors/text.js";
 import { flashRect } from "./host.js";
-import { resolveAnchor } from "./locate.js";
+import { resolveAnchor, type Located } from "./locate.js";
 import { pickElement, type Pick } from "./pick.js";
 import { showInk } from "./draw/live.js";
 import { startDrawing, type Drawing, type DrawingView, type DrawOptions } from "./draw/session.js";
@@ -68,7 +69,8 @@ export interface Snapshot {
   drafts: DraftView[];
   asks: AskView[];
   unsent: number; // drafts plus answers not sent yet
-  send: { state: "idle" | "sending" | "failed"; error?: string };
+  // rejected: the server refused the failed round, so it certainly does not have it.
+  send: { state: "idle" | "sending" | "failed"; error?: string; rejected?: boolean };
   saved: boolean; // false when the browser refused to keep the drafts; they live only in this tab
   rounds: { sent: number; read: number }; // rounds the server has, and how many the agent confirmed
   picking: boolean;
@@ -86,13 +88,20 @@ export interface Nitpick {
   cancelDraw(): void;
   fromSelection(): Anchor; // the selected text; the last valid selection if nothing is selected now
   comment(input: { kind: Kind; anchor: Anchor; body: string }): string; // returns the thread id
+  fromElement(element: Element): Anchor; // a known part of the page; throws when it is excluded
+  // Where an anchor is on the page shown now. It does not check which version it was made on.
+  locate(anchor: Anchor): Located;
+  // Changes an unsent comment, keeping its thread id and place. Throws when it is being sent.
+  edit(post: string, input: { kind: Kind; body: string }): void;
   reply(thread: string, body: string): void;
   resolve(thread: string): void;
   drop(post: string): void; // removes an unsent comment, reply or resolve
   answer(ask: string, chosen: string[], text?: string): void; // chosen holds option values
   reveal(thread: string): void; // scrolls to the target and flashes it
   send(): Promise<SendResult>;
-  unsend(): void; // keeps a round that failed as unsent comments, and stops retrying it
+  // Keeps a rejected round as unsent comments, and stops retrying it. Throws when the server may
+  // already have the round (see send.rejected): only Send, which retries it, is safe then.
+  unsend(): void;
   copy(): Promise<CopyResult>;
   subscribe(listener: () => void): () => void;
   getSnapshot(): Snapshot;
@@ -131,6 +140,7 @@ function create(ends: Endpoints): Nitpick {
   let inFlight: Promise<SendResult> | null = null;
   let sending = false;
   let sendError: string | null = null;
+  let sendRejected = false;
   const listeners = new Set<() => void>();
 
   restoreAnswers();
@@ -162,6 +172,10 @@ function create(ends: Endpoints): Nitpick {
     for (const thread of view.threads) {
       if (thread.anchor.type !== "drawing" || thread.anchorState !== "here") continue;
       items.push({ anchor: thread.anchor, open: thread.state === "open" });
+    }
+    for (const draft of view.drafts) {
+      if (draft.anchor?.type !== "drawing" || draft.revision !== ends.revision) continue;
+      items.push({ anchor: draft.anchor, open: true });
     }
     return items;
   }
@@ -207,7 +221,9 @@ function create(ends: Endpoints): Nitpick {
 
   function sendStatus(): Snapshot["send"] {
     if (sending) return { state: "sending" };
-    if (local.outbox.length > 0) return { state: "failed", error: sendError ?? NOT_CONFIRMED };
+    if (local.outbox.length > 0) {
+      return { state: "failed", error: sendError ?? NOT_CONFIRMED, rejected: sendRejected };
+    }
     return { state: "idle" };
   }
 
@@ -385,6 +401,7 @@ function create(ends: Endpoints): Nitpick {
     if (fresh().outbox.length === 0) return { ok: false, error: "There is nothing to send yet." };
     sending = true;
     sendError = null;
+    sendRejected = false;
     emit();
     let round = 0;
     try {
@@ -398,6 +415,8 @@ function create(ends: Endpoints): Nitpick {
         });
         if (!outcome.ok) {
           sendError = outcome.error;
+          // Only these answers mean the round was not stored. Anything else may have lost the reply.
+          sendRejected = outcome.status === 400 || outcome.status === 413;
           return { ok: false, error: outcome.error };
         }
         round = outcome.round;
@@ -516,12 +535,31 @@ function create(ends: Endpoints): Nitpick {
     },
 
     comment({ kind, anchor, body }) {
-      const text = body.trim();
-      if (text === "") throw new Error("Write a comment first.");
-      if (!KINDS.includes(kind)) throw new Error(`Unknown kind ${String(kind)}.`);
+      const text = checked(kind, body);
       const thread = newId();
       queue({ do: "start", id: newId(), thread, kind, anchor, body: text });
       return thread;
+    },
+
+    fromElement(element) {
+      return { type: "element", on: captureTarget(element, document.body).ref };
+    },
+
+    locate(anchor) {
+      return resolveAnchor(anchor, document.body);
+    },
+
+    edit(post, { kind, body }) {
+      const text = checked(kind, body);
+      if (!fresh().posts.some((q) => q.post.id === post && q.post.do === "start")) {
+        throw new Error("This comment is being sent or was sent, so it cannot be changed.");
+      }
+      mutate((l) => {
+        for (const queued of l.posts) {
+          if (queued.post.id !== post || queued.post.do !== "start") continue;
+          queued.post = { ...queued.post, kind, body: text };
+        }
+      });
     },
 
     reply(thread, body) {
@@ -565,7 +603,11 @@ function create(ends: Endpoints): Nitpick {
 
     unsend() {
       if (fresh().outbox.length === 0) return;
+      if (!sendRejected) {
+        throw new Error("The server may already have this round. Press Send to retry it.");
+      }
       sendError = null;
+      sendRejected = false;
       mutate((l) => {
         // Rounds not confirmed go back to the drafts, ahead of anything written since.
         const posts = l.outbox.flatMap((o) =>
@@ -622,6 +664,14 @@ function create(ends: Endpoints): Nitpick {
   }, 10_000);
   void refresh();
   return api;
+}
+
+// A comment's text, trimmed. Throws when the comment cannot be stored.
+function checked(kind: Kind, body: string): string {
+  const text = body.trim();
+  if (text === "") throw new Error("Write a comment first.");
+  if (!KINDS.includes(kind)) throw new Error(`Unknown kind ${String(kind)}.`);
+  return text;
 }
 
 // The answer key the server last received. A blank answer has the empty key.

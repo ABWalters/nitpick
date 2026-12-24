@@ -28,12 +28,27 @@ export function pickElement(): Pick {
   const isOwnControl = (element: Element | null) =>
     element?.closest("[data-nitpick-exclude]") != null;
 
+  // The name of the part under the pointer, worked out once per part.
+  let named: Element | null = null;
+  const name = (target: Element) => {
+    if (target === named) return;
+    named = target;
+    try {
+      box.dataset.label = captureTarget(target, body).ref.label.slice(0, 40);
+    } catch {
+      delete box.dataset.label;
+    }
+  };
+
   const showOver = (element: Element | null) => {
     if (!element || isOwnControl(element)) {
       box.hidden = true;
       return;
     }
-    const rect = targetElementOf(element, body).getBoundingClientRect();
+    const target = targetElementOf(element, body);
+    const rect = target.getBoundingClientRect();
+    name(target);
+    box.classList.toggle("top", rect.top < 24);
     box.hidden = false;
     box.style.left = `${rect.left}px`;
     box.style.top = `${rect.top}px`;
