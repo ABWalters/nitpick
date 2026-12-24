@@ -148,10 +148,12 @@ export const TOOLBAR_CSS = `
   .num { flex: none; min-width: 22px; height: 22px; border-radius: 11px; display: grid;
     place-items: center; font-weight: 680; font-size: 12px; line-height: 1;
     background: var(--np-accent); color: var(--np-on-accent); }
-  .num.draft { background: none; color: var(--np-mark); box-shadow: inset 0 0 0 2px var(--np-mark); }
+  .num.draft { background: none; color: var(--np-mark);
+    box-shadow: inset 0 0 0 2px var(--np-mark); }
   .num.replied { background: var(--np-pin-replied); color: var(--np-on-pin); }
   .num.resolved { background: var(--np-pin-done); color: var(--np-on-pin); }
-  .num.q { background: none; box-shadow: inset 0 0 0 1.5px var(--np-quiet); color: var(--np-quiet); }
+  .num.q { background: none; color: var(--np-quiet);
+    box-shadow: inset 0 0 0 1.5px var(--np-quiet); }
   .num.q.a { background: var(--np-ok); box-shadow: none; color: var(--np-surface); }
   .num svg.i { width: 13px; height: 13px; stroke-width: 3; }
   .rows { overflow: auto; padding: 4px 0 8px; min-height: 0; }

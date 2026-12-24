@@ -1,5 +1,5 @@
-// The default toolbar: numbered pins on the page and one pill that names the next step. It uses only
-// the public API passed in as `fb`.
+// The default toolbar: numbered pins on the page and one pill that names the next step.
+// It uses only the public API passed in as `fb`.
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Anchor } from "../../core/types.js";
 import type { Nitpick } from "../connect.js";
@@ -245,7 +245,11 @@ export function Toolbar(props: { fb: Nitpick }) {
                     classList={{ pop: ui.fresh() === id }}
                     style={{ left: `${at()?.x}px`, top: `${at()?.y}px` }}
                     data-id={id}
-                    aria-label={`Comment ${ui.numbers().get(id)}, ${unsentNote(i())}, on ${nameOf(i().anchor)}`}
+                    aria-label={[
+                      `Comment ${ui.numbers().get(id)}`,
+                      unsentNote(i()),
+                      `on ${nameOf(i().anchor)}`,
+                    ].join(", ")}
                     onClick={() => ui.openItemById(id)}
                   >
                     <Show when={i().state === "resolved"} fallback={ui.numbers().get(id)}>

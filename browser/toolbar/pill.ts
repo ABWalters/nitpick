@@ -1,4 +1,4 @@
-// The pill's rule: from the state to the buttons shown. Pure, so it can be tested without a browser.
+// The pill's rule: from the state to the buttons shown. Pure, so tests need no browser.
 
 export interface PillInput {
   sending: boolean;

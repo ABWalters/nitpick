@@ -1,4 +1,4 @@
-// What the toolbar hears from the page: keys, clicks, taps, hovering and anything that moves things.
+// What the toolbar hears from the page: keys, clicks, taps, hovering and anything that moves.
 // Returns a function that removes it all.
 import { createEffect } from "solid-js";
 import { fromUi } from "../host.js";

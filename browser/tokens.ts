@@ -1,4 +1,4 @@
-// Every colour nitpick draws with, in one place, so changing the palette means changing values here.
+// Every colour nitpick draws with, in one place: a new palette is new values here.
 // The host element gets data-theme="dark" when the page behind it is dark.
 //
 // accent: main button and sent pin. mark: outline, highlight edge, ring and ink.
