@@ -8,9 +8,9 @@ text, answers the page's questions and presses Send. The comments are saved firs
 ends and names the next command: `nitpick read`, which the agent runs, replies in each thread and
 confirms the round. Nothing is lost if the agent is busy or restarts.
 
-Status: step 3 of the build, drawing. Element and text comments, drawings, questions, replies,
-resolve and Copy work on desktop and phone. Starting a turn in an idle session and hooks come
-later.
+Status: the reviewer side works on desktop and phone. Element and text comments, drawings, numbered
+pins, questions, replies, resolve and Copy all work, and a next-step pill shows what to do next.
+Starting a turn in an idle session and hooks are not built yet; see "Not yet" below.
 
 ## Install
 
@@ -35,6 +35,8 @@ pnpm check        # typecheck (including the core folder rules), build and tests
 
 `pnpm run build` compiles the server and the command with `tsc`, and bundles the browser code into
 `dist/browser/nitpick.js` with Vite. The server serves that file as `/nitpick.js`.
+`THIRD_PARTY_NOTICES.md` lists the packages that file includes, with their licences. Run
+`pnpm run notices` to regenerate it. `pnpm check` fails when it is out of date.
 
 ## Run
 
