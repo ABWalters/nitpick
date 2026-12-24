@@ -8,7 +8,7 @@ import { request, type Reply } from "./client.js";
 import {
   defaultsFor,
   flagsOf,
-  hostOf,
+  publicUrlOf,
   parsePort,
   pathsFrom,
   type Paths,
@@ -39,15 +39,15 @@ const USAGE = `usage:
 server flags (open, publish, wait, serve):
   --port <n|auto>  loopback port of the page server; auto picks a free one (default 8787).
                    With --tailscale, the same number is the tailnet HTTPS port.
-  --host <name|https://origin>
-                   the name or address used in links and accepted by the Host check. A name
-                   gives http://<name>:<port>: without --tailscale, your own proxy must forward
-                   that name to 127.0.0.1:<port>. An address is used as given.
-  --tailscale      serve this computer's tailnet name over HTTPS on the same port, with
-                   tailscale serve in the foreground as the server's child. It ends with the
-                   server, and it never replaces an existing mapping. auto picks a port that
-                   tailscale does not use.
-  Without --host or --tailscale, links are on this computer only. A running server keeps its
+  --public-url <https://origin>
+                   the address that links use, as given, such as https://box.example.test or
+                   http://box.local:8787. Without --tailscale, your own proxy must serve that
+                   address and forward it to 127.0.0.1:<port>. Not allowed with --tailscale.
+  --tailscale      runs tailscale serve in the foreground for this server: the same port over
+                   HTTPS at this computer's tailnet name. The mapping ends with the server, and
+                   it never replaces an existing mapping. auto picks a port that tailscale does
+                   not use.
+  Without --public-url or --tailscale, links are on this computer only. A running server keeps its
   flags: a flag that differs from them is refused until nitpick stop.
 
 files: --asset <file> (repeatable) and --assets <folder> (repeatable). Paths are relative to the
@@ -60,7 +60,7 @@ interface Parsed {
   resolve: boolean;
   seen?: string;
   port?: number | "auto";
-  host?: string;
+  publicUrl?: string;
   tailscale: boolean;
 }
 
@@ -112,7 +112,7 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-const VALUE_OPTIONS = ["--asset", "--assets", "--seen", "--port", "--host"];
+const VALUE_OPTIONS = ["--asset", "--assets", "--seen", "--port", "--public-url"];
 
 function parse(args: string[]): Parsed {
   const parsed: Parsed = {
@@ -132,24 +132,29 @@ function parse(args: string[]): Parsed {
       if (arg === "--asset") parsed.assets.push(value);
       else if (arg === "--assets") parsed.folders.push(value);
       else if (arg === "--seen") parsed.seen = value;
-      else if (arg === "--host") parsed.host = hostOf(value);
+      else if (arg === "--public-url") parsed.publicUrl = publicUrlOf(value);
       else parsed.port = value === "auto" ? "auto" : parsePort(value);
     } else if (arg.startsWith("--") && arg !== "-") {
       throw new UsageError(`unknown option ${arg}\n${USAGE}`);
     } else parsed.positional.push(arg);
   }
+  if (parsed.publicUrl !== undefined && parsed.tailscale) {
+    throw new UsageError(
+      "--public-url cannot be used with --tailscale, which sets the address itself",
+    );
+  }
   return parsed;
 }
 
 function usesFlags(args: Parsed): boolean {
-  return args.port !== undefined || args.host !== undefined || args.tailscale;
+  return args.port !== undefined || args.publicUrl !== undefined || args.tailscale;
 }
 
 // The flags a command gave. Omitted flags stay undefined, so they accept the running server.
 function requestedOf(args: Parsed): Requested {
   const requested: Requested = {};
   if (args.port !== undefined) requested.port = args.port;
-  if (args.host !== undefined) requested.host = args.host;
+  if (args.publicUrl !== undefined) requested.publicUrl = args.publicUrl;
   if (args.tailscale) requested.tailscale = true;
   return requested;
 }

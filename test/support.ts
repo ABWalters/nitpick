@@ -39,7 +39,7 @@ export async function sandbox(): Promise<Sandbox> {
   const env = { XDG_STATE_HOME: join(dir, "state") };
   sandboxEnvs.push(env);
   return {
-    config: { port: 0, host: undefined, tailscale: false, stateDir, socketPath },
+    config: { port: 0, publicUrl: undefined, tailscale: false, stateDir, socketPath },
     env,
     htmlFile,
   };

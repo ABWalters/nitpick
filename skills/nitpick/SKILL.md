@@ -29,8 +29,9 @@ You publish the page, wait for a round, read it, reply in each thread and confir
      user asks to view the page from another device. It needs Tailscale running on this computer.
      The link uses the server's port over HTTPS, so pick a port tailscale does not use, or pass
      `--port auto`.
-   - `--host <name|https://origin>`: the name or address used in links. Only for a proxy the user
-     has set up. Without `--tailscale`, the proxy must forward that name to the loopback port.
+   - `--public-url <https://origin>`: the address used in links, such as `https://pages.example.test`.
+     Only for a proxy the user has set up. The proxy must serve that address and forward it to the
+     loopback port. Do not combine it with `--tailscale`.
    - `--port <n>` or `--port auto`: a fixed port, or any free one. The default is 8787. Use `auto`
      when 8787 is busy.
      A running server keeps its flags. If a command asks for a flag the running server does not have,

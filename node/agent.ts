@@ -148,7 +148,7 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
           version: VERSION,
           origin: ctx.origin,
           port: ctx.port,
-          host: ctx.host ?? null,
+          publicUrl: ctx.publicUrl ?? null,
           tailscale: ctx.tailscale,
         });
       case "link": {

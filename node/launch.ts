@@ -15,7 +15,8 @@ import { compareVersions, VERSION } from "./version.js";
 const SERVE_SCRIPT = fileURLToPath(new URL("./cli.js", import.meta.url));
 const START_LOCK = "start.lock";
 const LOG_FILE = "server.log";
-const STEP_MS = 10_000; // one start, or one stop, of a server
+const STEP_MS = 10_000; // one stop of a server
+const START_MS = 20_000; // one start: tailscale gets its 10 s to name the address, then its serve is stopped
 const CALLER_MS = 30_000; // a command waits this long for another command's stop and start
 const POLL_MS = 100;
 const PROBE_RETRY_MS = 2_000; // a server that drops a request mid-way gets this long to answer
@@ -84,7 +85,7 @@ async function startUnderLock(paths: Paths, requested: Requested): Promise<Runni
   // An older server is replaced with its own settings, unless the command asked for others.
   const settings: Settings = {
     port: requested.port === undefined || requested.port === "auto" ? running.port : requested.port,
-    host: requested.host ?? running.host,
+    publicUrl: requested.publicUrl ?? running.publicUrl,
     tailscale: (requested.tailscale ?? false) || running.tailscale,
   };
   warn(`the server was version ${running.version}; restarting it as ${VERSION}.`);
@@ -100,9 +101,9 @@ export function conflictWith(requested: Requested, running: Settings): string | 
     asked.push(`--port ${requested.port}`);
     clash ||= requested.port !== running.port;
   }
-  if (requested.host !== undefined) {
-    asked.push(`--host ${requested.host}`);
-    clash ||= requested.host !== running.host;
+  if (requested.publicUrl !== undefined) {
+    asked.push(`--public-url ${requested.publicUrl}`);
+    clash ||= requested.publicUrl !== running.publicUrl;
   }
   if (requested.tailscale === true) {
     asked.push("--tailscale");
@@ -170,7 +171,7 @@ function statusOf(reply: Reply, paths: Paths): Running {
     version: reply.version as string,
     origin: reply.origin as string,
     port: reply.port as number,
-    host: typeof reply.host === "string" ? reply.host : undefined,
+    publicUrl: typeof reply.publicUrl === "string" ? reply.publicUrl : undefined,
     tailscale: reply.tailscale as boolean,
   };
 }
@@ -189,7 +190,7 @@ async function launch(paths: Paths, settings: Settings): Promise<Running> {
     "--port",
     settings.port === 0 ? "auto" : String(settings.port),
   ];
-  if (settings.host) args.push("--host", settings.host);
+  if (settings.publicUrl) args.push("--public-url", settings.publicUrl);
   if (settings.tailscale) args.push("--tailscale");
   const child = spawn(process.execPath, args, {
     detached: true,
@@ -201,7 +202,7 @@ async function launch(paths: Paths, settings: Settings): Promise<Running> {
   child.unref();
   closeSync(log);
 
-  const deadline = Date.now() + STEP_MS;
+  const deadline = Date.now() + START_MS;
   while (Date.now() < deadline && exit.reason === undefined) {
     const seen = await observe(paths.socketPath);
     if (seen !== undefined && seen !== UNKNOWN) {

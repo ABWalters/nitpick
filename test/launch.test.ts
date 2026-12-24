@@ -52,7 +52,7 @@ test("a server from an older version is replaced, keeping its port and host", as
   const old = await fakeServer(box.config.socketPath, {
     version: "0.2.0",
     port,
-    host: "kept.example.test",
+    publicUrl: "https://kept.example.test",
   });
   try {
     const run = await cli(["open", box.htmlFile], box.env);
@@ -61,14 +61,11 @@ test("a server from an older version is replaced, keeping its port and host", as
       run.stderr,
       new RegExp(`the server was version 0.2.0; restarting it as ${VERSION}`),
     );
-    // The replacement listens on the old port and keeps the old host name, so the links match.
+    // The replacement listens on the old port and keeps the old public address, so the links match.
+    assert.match(run.stdout, /Open in your browser: https:\/\/kept\.example\.test\/s\//);
     assert.match(
       run.stdout,
-      new RegExp(`Open in your browser: http://kept\\.example\\.test:${port}/s/`),
-    );
-    assert.match(
-      run.stdout,
-      new RegExp(`Served with: --port ${port} --host kept\\.example\\.test`),
+      new RegExp(`Served with: --port ${port} --public-url https://kept\\.example\\.test`),
     );
   } finally {
     old.close();
@@ -146,7 +143,7 @@ async function deadPid(): Promise<number> {
 interface FakeOptions {
   version: string;
   port?: number;
-  host?: string;
+  publicUrl?: string;
   dropFirst?: boolean; // closes the first request without an answer
 }
 
@@ -167,14 +164,14 @@ function fakeServer(socketPath: string, options: FakeOptions): Promise<Server> {
         dropped = true;
         socket.destroy();
       } else if (cmd === "status") {
-        const origin = options.host ? `http://${options.host}:${port}` : `http://127.0.0.1:${port}`;
+        const origin = options.publicUrl ?? `http://127.0.0.1:${port}`;
         socket.end(
           `${JSON.stringify({
             ok: true,
             version: options.version,
             origin,
             port,
-            host: options.host ?? null,
+            publicUrl: options.publicUrl ?? null,
             tailscale: false,
           })}\n`,
         );

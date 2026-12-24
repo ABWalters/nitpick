@@ -33,7 +33,7 @@ const FREE_PORT_TRIES = 50;
 export interface RunningServer {
   port: number;
   origin: string;
-  host: string | undefined;
+  publicUrl: string | undefined;
   tailscale: boolean;
   socketPath: string;
   close(): Promise<void>;
@@ -77,7 +77,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   let tailnet: string | undefined;
   let port = config.port;
   if (config.tailscale) {
-    tailnet = await tailnetFor(config.host);
+    tailnet = await tailnetName();
     const used = await servedPorts(tailnet);
     if (port === 0) port = await freePort(used);
     const other = used.get(port);
@@ -93,7 +93,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   const http = createHttpServer();
   await listenLoopback(http, port);
   const bound = (http.address() as AddressInfo).port;
-  const origin = originOf(config.host, bound, tailnet);
+  const origin = originOf(config.publicUrl, bound, tailnet);
   const stop = options.onStop ?? (() => {});
   const ctx: Context = {
     store,
@@ -101,7 +101,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     origin,
     stop,
     port: bound,
-    host: tailnet ?? config.host,
+    publicUrl: config.publicUrl,
     tailscale: config.tailscale,
   };
   http.on("request", createHandler(ctx, allowedHosts(origin), script));
@@ -119,7 +119,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   return {
     port: bound,
     origin,
-    host: ctx.host,
+    publicUrl: ctx.publicUrl,
     tailscale: config.tailscale,
     socketPath: config.socketPath,
     async close() {
@@ -134,28 +134,16 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
 }
 
 // The address that links use. With --tailscale it is the tailnet name on the server's port. With
-// --host as an address it is that address as given. With a name it is http://name:port, and your own
-// proxy must forward that name to the loopback port. Without --host it is the loopback address.
+// --public-url it is that address as given, and your own proxy must serve it. Otherwise it is the
+// loopback address.
 export function originOf(
-  host: string | undefined,
+  publicUrl: string | undefined,
   port: number,
   tailnet: string | undefined,
 ): string {
   if (tailnet) return `https://${tailnet}${port === 443 ? "" : `:${port}`}`;
-  if (host && /^https?:\/\//.test(host)) return host;
-  if (host) return `http://${host}:${port}`;
+  if (publicUrl) return publicUrl;
   return `http://127.0.0.1:${port}`;
-}
-
-// With --tailscale the name is this computer's tailnet name, and --host may only repeat it.
-async function tailnetFor(requested: string | undefined): Promise<string> {
-  const name = await tailnetName();
-  if (requested !== undefined && requested !== name) {
-    throw new Error(
-      `with --tailscale, --host must be this computer's tailnet name, ${name}, or be left out`,
-    );
-  }
-  return name;
 }
 
 // A loopback port that tailscale does not already use. The port is free when it was checked.

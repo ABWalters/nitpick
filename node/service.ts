@@ -20,7 +20,7 @@ export interface Context {
   origin: string; // public origin, with no path
   stop: () => void; // asks the server to shut down, for `nitpick stop`
   port: number; // the loopback port the server listens on
-  host: string | undefined; // the name in links, when one was given or taken from tailscale
+  publicUrl: string | undefined; // the address in links, when one was given
   tailscale: boolean; // whether the server runs tailscale serve for itself
 }
 
