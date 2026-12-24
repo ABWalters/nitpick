@@ -5,7 +5,7 @@
 //   pnpm run smoke                  # packs, then checks
 //   TARBALL=x.tgz node scripts/smoke-packed.mjs   # checks the given tarball (used by CI)
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "vite";
@@ -101,6 +101,11 @@ const chunks = (Array.isArray(output) ? output : [output]).flatMap((result) =>
 );
 const bundle = chunks.find((chunk) => chunk.type === "chunk");
 if (!bundle || bundle.type !== "chunk") throw new Error("smoke: no bundle was produced");
+
+const installed = join(consumer, "node_modules", "@abwalters", "nitpick");
+if (!existsSync(join(installed, "THIRD_PARTY_NOTICES.md"))) {
+  throw new Error("smoke: the package does not ship THIRD_PARTY_NOTICES.md");
+}
 
 const moduleIds = Object.keys(bundle.modules);
 const forbidden = [

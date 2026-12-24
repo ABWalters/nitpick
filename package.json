@@ -14,7 +14,8 @@
     "dist/browser/nitpick.js",
     "dist/core",
     "dist/node",
-    "skills"
+    "skills",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "type": "module",
   "sideEffects": false,
@@ -34,7 +35,8 @@
     "registry": "https://npm.pkg.github.com"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && vite build",
+    "build": "tsc -p tsconfig.build.json && vite build && node scripts/third-party.mjs",
+    "notices": "node scripts/third-party.mjs --write",
     "prepack": "pnpm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.core.json && tsc -p examples/notes/tsconfig.json",
     "test": "pnpm run build && node --test 'dist/test/*.test.js'",
