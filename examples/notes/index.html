@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notes demo</title>
+    <style>
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        margin: 0;
+        color: #111;
+      }
+      main {
+        max-width: 40rem;
+        margin: 1rem auto 14rem;
+        padding: 0 1rem;
+      }
+      .toolbar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        max-height: 40vh;
+        overflow: auto;
+        background: #fff;
+        border-top: 1px solid #888;
+        padding: 0.75rem 1rem;
+        display: grid;
+        gap: 0.5rem;
+      }
+      .toolbar button,
+      .toolbar input[type="text"] {
+        font: inherit;
+        min-height: 36px;
+      }
+      #highlight {
+        position: fixed;
+        pointer-events: none;
+        outline: 2px solid #2563eb;
+        background: rgb(37 99 235 / 0.08);
+      }
+      #notes {
+        margin: 0;
+        padding-left: 1.25rem;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="page" role="main"></main>
+
+    <template id="page-content">
+      <h1>Field notes</h1>
+      <section data-nitpick-id="budget">
+        <h2>Budget</h2>
+        <p>The survey costs are due in March. Two quotes are still open.</p>
+      </section>
+      <section>
+        <h2>Route</h2>
+        <p>The crew drives north on Monday and returns by Friday.</p>
+        <button id="save" type="button"><span>Save</span> draft</button>
+        <a href="#route">Open the route map</a>
+      </section>
+    </template>
+
+    <div id="highlight" data-notes-chrome hidden></div>
+
+    <aside class="toolbar" data-notes-chrome>
+      <div>
+        <button id="rerender" type="button">Re-render page</button>
+        <label><input id="exact" type="checkbox" /> Exact element</label>
+      </div>
+      <input id="body" type="text" aria-label="Note text" placeholder="Note text" />
+      <p id="status" role="status"></p>
+      <ol id="notes"></ol>
+    </aside>
+
+    <script type="module" src="./src/app.ts"></script>
+  </body>
+</html>

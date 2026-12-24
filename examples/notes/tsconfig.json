@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "@abwalters/nitpick/core": ["../../core/index.ts"],
+      "@abwalters/nitpick/anchors": ["../../anchors/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

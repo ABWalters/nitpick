@@ -1,13 +1,13 @@
 // Turns the ink of a drawing into an anchor: which element it is on, which elements it touches, and
 // the strokes in that element's own CSS pixels. Nothing here draws; the picture is made elsewhere.
-import type { Box, Ref } from "../../core/types.js";
+import type { Box } from "../../core/types.js";
 import { MAX_TOUCHES, type DrawingDraft } from "../../core/drawing.js";
 import {
-  captureElement,
+  captureTarget,
   isExcluded,
   isRendered,
-  resolveElement,
   targetElementOf,
+  type Target,
 } from "../../anchors/elements.js";
 
 // A point in document coordinates: CSS pixels from the top-left of the page. Scrolling does not move it.
@@ -19,31 +19,31 @@ const SAMPLE_EVERY = 3;
 // The element under a viewport point. The caller hides nitpick's drawing layer while it asks.
 export type HitTest = (clientX: number, clientY: number) => Element | null;
 
-// The drawing as an anchor, or an error message the reviewer can read.
+// The drawing, with the element it sits on (so the caller need not look it up again), or an error
+// message the reviewer can read.
+export type Captured = { draft: DrawingDraft; element: Element };
+
 export function captureDrawing(
   strokes: Point[][],
   root: Element,
   hitAt: HitTest,
-): DrawingDraft | string {
+): Captured | string {
   const scroll = scrollOffset();
   const touched = touchedElements(strokes, root, hitAt, scroll);
-  const on = commonAncestor([...touched], root);
-  let onRef: Ref;
+  let on: Target;
   try {
-    onRef = captureElement(on, root);
+    on = captureTarget(commonAncestor([...touched], root), root);
   } catch (err) {
     return err instanceof Error ? err.message : "This part of the page cannot take a drawing.";
   }
-  const found = resolveElement(onRef, root);
-  if (found.status !== "available") return "This part of the page cannot take a drawing.";
-  const onElement = found.element;
+  const onElement = on.element;
   const origin = originOf(onElement, scroll);
 
   const touches: DrawingDraft["touches"] = [];
   for (const element of [...touched].slice(0, MAX_TOUCHES)) {
     if (!isRendered(element)) continue;
     try {
-      const ref = captureElement(element, root);
+      const ref = captureTarget(element, root).ref;
       touches.push({ ref, box: boxOf(element, origin, scroll) });
     } catch {
       // An element that cannot be named is left out. The strokes still show where the ink went.
@@ -51,9 +51,9 @@ export function captureDrawing(
   }
 
   const rect = onElement.getBoundingClientRect();
-  return {
+  const draft: DrawingDraft = {
     type: "drawing",
-    on: onRef,
+    on: on.ref,
     size: [round(rect.width), round(rect.height)],
     viewport: [window.innerWidth, window.innerHeight],
     strokes: strokes.map((stroke) =>
@@ -61,6 +61,7 @@ export function captureDrawing(
     ),
     touches,
   };
+  return { draft, element: onElement };
 }
 
 // The page elements under the ink, each as the nearest authored or interactive part of it.

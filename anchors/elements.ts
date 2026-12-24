@@ -9,8 +9,29 @@ const LOCATOR_LIMIT = 2048;
 
 // `tabindex="-1"` only removes an element from the tab order; it does not make it interactive.
 const focusableTabindex = "[tabindex]:not([tabindex^='-'])";
+// Roles of controls a reader acts on. Structural roles such as main, region or list are not here,
+// so a pick inside a page's <main role="main"> names the part the reader pointed at.
+const INTERACTIVE_ROLES = [
+  "button",
+  "checkbox",
+  "combobox",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "radio",
+  "searchbox",
+  "slider",
+  "spinbutton",
+  "switch",
+  "tab",
+  "textbox",
+  "treeitem",
+];
 const interactive = [
-  "a[href], area[href], button, input, select, textarea, summary, [role]",
+  "a[href], area[href], button, input, select, textarea, summary",
+  ...INTERACTIVE_ROLES.map((role) => `[role~="${role}"]`),
   focusableTabindex,
 ].join(", ");
 
@@ -18,38 +39,51 @@ export type Resolution =
   | { status: "available"; element: Element }
   | { status: "missing" | "ambiguous" };
 
+// What a pick named: the element the host can act on, and the reference nitpick stores for it.
+export interface Target {
+  element: Element;
+  ref: Ref;
+}
+
 // Whether the element is the host's own UI or a part the page excludes from comments.
 export function isExcluded(element: Element, options: AnchorOptions = {}): boolean {
   return element.closest(withDefaults(options).excluded) !== null;
 }
 
-// The element a click on `element` is about: its nearest authored or interactive ancestor, or itself.
+// The element a pick on `element` is about. With target "interactive": its nearest authored or
+// interactive ancestor, or itself. With target "exact": itself.
 export function targetElementOf(
   element: Element,
   root: Element,
   options: AnchorOptions = {},
 ): Element {
   const o = withDefaults(options);
+  if (o.target === "exact") return element;
   return nearestAuthored(element, root, o) ?? nearestInteractive(element, root) ?? element;
 }
 
-export function captureElement(element: Element, root: Element, options: AnchorOptions = {}): Ref {
+// Names the element a pick landed on. Returns the element that was actually named, which can be an
+// ancestor of `hit`, so the host knows what the reference points at without resolving it again.
+export function captureTarget(hit: Element, root: Element, options: AnchorOptions = {}): Target {
   const o = withDefaults(options);
-  if (!root.contains(element)) throw new Error("Pick an element inside the page.");
-  if (isExcluded(element, o)) throw new Error("This part of the page cannot be commented on.");
-  const authored = nearestAuthored(element, root, o);
-  const target = authored ?? nearestInteractive(element, root) ?? element;
-  const id = authored ? authoredId(authored, o) : null;
-  const label = labelFor(target, o);
-  const context = contextOf(target, root, o);
+  if (!root.contains(hit)) throw new Error("Pick an element inside the page.");
+  if (isExcluded(hit, o)) throw new Error("This part of the page cannot be commented on.");
+  const element = targetElementOf(hit, root, o);
+  const id = authoredId(element, o);
+  const label = labelFor(element, o);
+  const context = contextOf(element, root, o);
   const place = context === undefined ? {} : { context };
   if (id && authoredMatches(root, id, o).length === 1) {
-    return { locator: { kind: "authored", value: id }, label, ...place };
+    return { element, ref: { locator: { kind: "authored", value: id }, label, ...place } };
   }
-  const locator = structuralSelector(target, root);
+  const locator = structuralSelector(element, root);
   if (locator.length > LOCATOR_LIMIT)
     throw new Error("That element is too deep in the page. Pick another.");
-  return { locator: { kind: "selector", value: locator }, label, ...place };
+  return { element, ref: { locator: { kind: "selector", value: locator }, label, ...place } };
+}
+
+export function captureElement(element: Element, root: Element, options: AnchorOptions = {}): Ref {
+  return captureTarget(element, root, options).ref;
 }
 
 // Finds the element again. Matches are never chosen among; more than one is "ambiguous".

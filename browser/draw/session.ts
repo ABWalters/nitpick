@@ -9,7 +9,6 @@ import {
   MAX_POINTS_PER_STROKE,
   MAX_STROKES,
 } from "../../core/drawing.js";
-import { resolveElement } from "../../anchors/elements.js";
 import { uiRoot } from "../host.js";
 import { captureDrawing, type Point } from "./capture.js";
 import { paintInk } from "./ink.js";
@@ -211,8 +210,9 @@ export function startDrawing(deps: DrawingDeps): Drawing {
     error = "";
     notify();
     try {
-      const drawn = captureDrawing(strokes, deps.root, hitAt);
-      if (typeof drawn === "string") throw new Error(drawn);
+      const captured = captureDrawing(strokes, deps.root, hitAt);
+      if (typeof captured === "string") throw new Error(captured);
+      const drawn = captured.draft;
       // Checked before any picture is made or sent, so a drawing the server would refuse never
       // reaches a round.
       const problem = draftProblem(drawn);
@@ -221,11 +221,7 @@ export function startDrawing(deps: DrawingDeps): Drawing {
         error = `${problem}. Undo part of the drawing, then press Done again.`;
         return notify();
       }
-      const on = resolveElement(drawn.on, deps.root);
-      if (on.status !== "available") {
-        throw new Error("This part of the page cannot take a drawing.");
-      }
-      const picture = await makePicture(drawn, on.element, deps.source);
+      const picture = await makePicture(drawn, captured.element, deps.source);
       const file = await deps.upload(picture.png);
       if (closed) return; // cancelled while the picture was saved
       const anchor = { ...drawn, picture: { file, source: picture.source } } as Anchor;

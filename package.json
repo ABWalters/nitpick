@@ -36,7 +36,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && vite build",
     "prepack": "pnpm run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.core.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.core.json && tsc -p examples/notes/tsconfig.json",
     "test": "pnpm run build && node --test 'dist/test/*.test.js'",
     "check": "pnpm run typecheck && pnpm run checkFormat && pnpm run test",
     "smoke": "node scripts/smoke-packed.mjs",
@@ -50,6 +50,7 @@
     "@types/node": "^24.19.5",
     "modern-screenshot": "^4.7.0",
     "oxfmt": "0.74.0",
+    "playwright-core": "1.66.1",
     "solid-js": "1.9.18",
     "typescript": "^7.1.2",
     "vite": "8.3.5",
