@@ -3,7 +3,7 @@
 // Otherwise nothing is drawn. The picture an agent reads is the real record either way.
 import type { Anchor } from "../../core/types.js";
 import { resolveElement } from "../../anchors/elements.js";
-import { uiRoot } from "../host.js";
+import { inkColours, uiRoot } from "../host.js";
 import { paintInk } from "./ink.js";
 
 type DrawingAnchor = Extract<Anchor, { type: "drawing" }>;
@@ -65,7 +65,8 @@ function paint(): void {
     const origin = placeOf(item.anchor);
     if (!origin) continue;
     ctx.globalAlpha = item.open ? 1 : 0.4;
-    paintInk(ctx, item.anchor.strokes, { scale: 1, dx: origin.left, dy: origin.top });
+    const place = { scale: 1, dx: origin.left, dy: origin.top };
+    paintInk(ctx, item.anchor.strokes, place, inkColours());
   }
   ctx.globalAlpha = 1;
 }

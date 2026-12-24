@@ -9,7 +9,7 @@ import {
   MAX_POINTS_PER_STROKE,
   MAX_STROKES,
 } from "../../core/drawing.js";
-import { uiRoot } from "../host.js";
+import { inkColours, uiRoot } from "../host.js";
 import { captureDrawing, type Point } from "./capture.js";
 import { paintInk } from "./ink.js";
 import { makePicture, type PictureSource } from "./picture.js";
@@ -98,7 +98,8 @@ export function startDrawing(deps: DrawingDeps): Drawing {
     if (!ctx) return;
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     // Document coordinates back to the screen: the page may have scrolled since the ink was made.
-    paintInk(ctx, strokes, { scale: 1, dx: -window.scrollX, dy: -window.scrollY });
+    const place = { scale: 1, dx: -window.scrollX, dy: -window.scrollY };
+    paintInk(ctx, strokes, place, inkColours());
   }
 
   function notify(): void {

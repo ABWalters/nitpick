@@ -5,6 +5,7 @@
 // A page copy that fails, or is too large, falls back to the sketch.
 import { domToPng } from "modern-screenshot";
 import { MAX_PICTURE_BYTES, type DrawingDraft } from "../../core/drawing.js";
+import { inkColours } from "../host.js";
 import { paintInk } from "./ink.js";
 
 export type PictureSource = "page" | "sketch";
@@ -67,7 +68,7 @@ async function pagePng(draft: DrawingDraft, on: Element): Promise<Uint8Array> {
   ctx.fillStyle = backdropOf(on);
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(image, 0, 0, width * scale, height * scale);
-  paintInk(ctx, draft.strokes, { scale, dx: 0, dy: 0 });
+  paintInk(ctx, draft.strokes, { scale, dx: 0, dy: 0 }, inkColours());
   paintCaption(ctx, draft, scale);
   return toPng(canvas);
 }
@@ -117,7 +118,7 @@ async function sketchPng(draft: DrawingDraft): Promise<Uint8Array> {
     paintLabel(ctx, truncate(ref.label, LABEL_LIMIT), left + 3 * scale, top + 3 * scale, scale);
   }
 
-  paintInk(ctx, draft.strokes, { scale, dx: 0, dy: 0 });
+  paintInk(ctx, draft.strokes, { scale, dx: 0, dy: 0 }, inkColours());
   paintCaption(ctx, draft, scale);
   return toPng(canvas);
 }
