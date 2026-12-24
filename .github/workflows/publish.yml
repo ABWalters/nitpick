@@ -46,6 +46,8 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
+      # The notes demo test drives Chromium; install it with the system libraries it needs.
+      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run check
 
   publish:
