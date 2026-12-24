@@ -3,15 +3,22 @@ import { createConnection } from "node:net";
 
 export type Reply = { ok: boolean; error?: string } & Record<string, unknown>;
 
+// No server answers on the socket: the socket file is missing, or nothing listens on it.
+export class ServerNotRunning extends Error {
+  constructor(socketPath: string) {
+    super(`the nitpick server is not running (no socket at ${socketPath})`);
+  }
+}
+
 export function request(socketPath: string, body: Record<string, unknown>): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath);
     let buffer = "";
     let settled = false;
-    const fail = (message: string) => {
+    const fail = (err: Error) => {
       if (settled) return;
       settled = true;
-      reject(new Error(message));
+      reject(err);
     };
 
     socket.setEncoding("utf8");
@@ -30,14 +37,11 @@ export function request(socketPath: string, body: Record<string, unknown>): Prom
     });
     socket.on("error", (err: NodeJS.ErrnoException) => {
       if (err.code === "ENOENT" || err.code === "ECONNREFUSED") {
-        fail(
-          `the nitpick server is not running (no socket at ${socketPath}). ` +
-            "Start it in the background with: nitpick serve",
-        );
+        fail(new ServerNotRunning(socketPath));
       } else {
-        fail(err.message);
+        fail(err);
       }
     });
-    socket.on("close", () => fail("the nitpick server stopped; run the command again"));
+    socket.on("close", () => fail(new Error("the nitpick server stopped; run the command again")));
   });
 }

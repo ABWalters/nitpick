@@ -1,51 +1,82 @@
-// Settings come from environment variables. Every value has a default.
+// Where the server keeps its files, and the settings it runs with. Settings come only from command
+// flags; nothing is saved between runs and no environment variable changes them.
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const DEFAULT_PORT = 8787;
 
-export interface Config {
-  port: number; // loopback port for the page server; 0 picks a free one
-  // Origin that browsers use, e.g. https://example.test. Unset means loopback.
-  publicUrl: string | undefined;
-  stateDir: string; // sessions and page revisions
-  socketPath: string; // private Unix socket used by the nitpick command
+// What a server listens on and how its links name it.
+export interface Settings {
+  port: number; // loopback port of the page server; 0 picks a free one
+  publicUrl: string | undefined; // the address links use, as given; the Host check accepts its host
+  tailscale: boolean; // the server runs `tailscale serve` for itself, on this computer's tailnet name
 }
 
-export function loadConfig(env: Record<string, string | undefined>): Config {
+// The settings a command asked for. An omitted flag is undefined, and it accepts whatever runs.
+export interface Requested {
+  port?: number | "auto";
+  publicUrl?: string;
+  tailscale?: boolean;
+}
+
+// Where a server keeps its state. The agent socket is inside it, so one folder has one server.
+export interface Paths {
+  stateDir: string;
+  socketPath: string;
+}
+
+export type Config = Paths & Settings;
+
+export function pathsFrom(env: Record<string, string | undefined>): Paths {
   const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  const stateDir = env.NITPICK_STATE_DIR || join(stateHome, "nitpick");
-  const socketPath = env.NITPICK_SOCKET || defaultSocketPath(env.XDG_RUNTIME_DIR, stateDir);
+  const stateDir = join(stateHome, "nitpick");
+  return { stateDir, socketPath: join(stateDir, "agent.sock") };
+}
+
+// The settings a server starts with when the command gave none of them.
+export function defaultsFor(requested: Requested): Settings {
   return {
-    port: parsePort(env.NITPICK_PORT),
-    publicUrl: env.NITPICK_PUBLIC_URL ? originOf(env.NITPICK_PUBLIC_URL) : undefined,
-    stateDir,
-    socketPath,
+    port:
+      requested.port === undefined ? DEFAULT_PORT : requested.port === "auto" ? 0 : requested.port,
+    publicUrl: requested.publicUrl,
+    tailscale: requested.tailscale ?? false,
   };
 }
 
-// $XDG_RUNTIME_DIR is private to the user. The state folder is the fallback.
-function defaultSocketPath(runtimeDir: string | undefined, stateDir: string): string {
-  return runtimeDir ? join(runtimeDir, "nitpick", "agent.sock") : join(stateDir, "agent.sock");
+// The command-line flags that start a server with these settings, for a link or an error message.
+export function flagsOf(settings: {
+  port: number;
+  publicUrl?: string;
+  tailscale: boolean;
+}): string {
+  const parts = [`--port ${settings.port}`];
+  if (settings.publicUrl) parts.push(`--public-url ${settings.publicUrl}`);
+  if (settings.tailscale) parts.push("--tailscale");
+  return parts.join(" ");
 }
 
-function parsePort(value: string | undefined): number {
-  if (value === undefined || value === "") return DEFAULT_PORT;
+export function parsePort(value: string): number {
   const port = Number(value);
-  if (!/^\d+$/.test(value) || port > 65535) {
-    throw new Error("NITPICK_PORT must be a port number from 0 to 65535");
+  if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
+    throw new Error("--port must be a port number from 1 to 65535, or auto");
   }
   return port;
 }
 
-// The public address must be an origin only, because pages live at the root of it.
-export function originOf(value: string): string {
-  const url = new URL(value);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("NITPICK_PUBLIC_URL must start with http:// or https://");
+// The address that links use: a full origin such as https://box.example.test or
+// http://box.local:8787. It is used as given, so the proxy or tailscale must serve that address.
+export function publicUrlOf(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`--public-url must be a full address such as https://box.example.test`);
   }
-  if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
-    throw new Error("NITPICK_PUBLIC_URL must be the origin only, with no path");
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error(`--public-url must start with https:// or http://, not ${value}`);
+  }
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("--public-url must be the origin only, such as https://box.example.test");
   }
   return url.origin;
 }
