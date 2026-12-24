@@ -1,6 +1,7 @@
 {
   "name": "@abwalters/nitpick",
   "version": "0.3.0",
+  "license": "MIT",
   "description": "Send feedback on a published HTML page back to the coding agent that made it.",
   "repository": {
     "type": "git",
