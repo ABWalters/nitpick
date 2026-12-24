@@ -30,6 +30,9 @@ export function Composer(props: { ui: Controller; composing: Composing; phone: b
         <span class="t" title={contextOf(props.composing.anchor)}>
           {nameOf(props.composing.anchor)}
         </span>
+        <Show when={!ui.here(props.composing.revision)}>
+          <span class="meta">Version {props.composing.revision}</span>
+        </Show>
       </div>
       <div class="bd">
         <textarea
@@ -37,38 +40,56 @@ export function Composer(props: { ui: Controller; composing: Composing; phone: b
           aria-label="Comment"
           placeholder="What should the agent know?"
           value={ui.body()}
+          readOnly={props.composing.locked}
           onInput={(e) => ui.type(e.currentTarget.value)}
           onKeyDown={keys}
         />
+        <Show when={props.composing.locked}>
+          <div class="meta">
+            Not confirmed yet, so the server may have it. Send again before changing it.
+          </div>
+        </Show>
       </div>
-      <div class="ft">
-        <button
-          type="button"
-          class="btn"
-          data-a="kind"
-          title="Press to change the type"
-          onClick={() => ui.cycleKind()}
-        >
-          {KIND[ui.kind()]}
-        </button>
-        <Show when={props.composing.post}>
+      <Show
+        when={!props.composing.locked}
+        fallback={
+          <div class="ft">
+            <span class="sp" />
+            <button type="button" class="btn solid" onClick={() => ui.discard()}>
+              Close
+            </button>
+          </div>
+        }
+      >
+        <div class="ft">
           <button
             type="button"
-            class="btn ico"
-            aria-label="Delete comment"
-            onClick={() => ui.remove()}
+            class="btn"
+            data-a="kind"
+            title="Press to change the type"
+            onClick={() => ui.cycleKind()}
           >
-            <Icon name="bin" />
+            {KIND[ui.kind()]}
           </button>
-        </Show>
-        <span class="sp" />
-        <button type="button" class="btn" onClick={() => ui.discard()}>
-          Cancel
-        </button>
-        <button type="button" class="btn solid" data-a="add" onClick={add}>
-          {props.composing.post ? "Save" : "Comment"}
-        </button>
-      </div>
+          <Show when={props.composing.post}>
+            <button
+              type="button"
+              class="btn ico"
+              aria-label="Delete comment"
+              onClick={() => ui.remove()}
+            >
+              <Icon name="bin" />
+            </button>
+          </Show>
+          <span class="sp" />
+          <button type="button" class="btn" onClick={() => ui.discard()}>
+            Cancel
+          </button>
+          <button type="button" class="btn solid" data-a="add" onClick={add}>
+            {props.composing.post ? "Save" : "Comment"}
+          </button>
+        </div>
+      </Show>
     </>
   );
 }
@@ -112,7 +133,11 @@ export function ThreadCard(props: { ui: Controller; item: Item; phone: boolean }
           )}
         </Show>
         <Show when={thread().anchorState === "elsewhere"}>
-          <a class="meta" href={ui.versionUrl(item().revision)}>
+          <a
+            class="meta"
+            href={ui.versionUrl(item().revision)}
+            onClick={(e) => ui.leave() || e.preventDefault()}
+          >
             View in version {item().revision}
           </a>
         </Show>

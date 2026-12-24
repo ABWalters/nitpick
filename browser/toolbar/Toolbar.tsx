@@ -80,7 +80,8 @@ export function Toolbar(props: { fb: Nitpick }) {
     }
     const open = ui.openItem();
     if (open && open.anchor.type !== "text" && ui.here(open.revision)) add(open.anchor, "box");
-    add(ui.composing()?.anchor, "box");
+    const writing = ui.composing();
+    if (writing && ui.here(writing.revision)) add(writing.anchor, "box");
     add(ui.tapped(), "wash");
     add(ui.ring()?.anchor, "ring");
     return out;
@@ -89,8 +90,9 @@ export function Toolbar(props: { fb: Nitpick }) {
   // Ink of a drawing that is being written about and is not a comment yet.
   const ink = createMemo(() => {
     tick();
-    const anchor = ui.composing()?.anchor;
-    if (anchor?.type !== "drawing" || ui.composing()?.post) return [];
+    const writing = ui.composing();
+    const anchor = writing?.anchor;
+    if (anchor?.type !== "drawing" || writing?.post) return [];
     const found = props.fb.locate(anchor);
     if (found.status !== "available") return [];
     const r = found.target.getBoundingClientRect();
@@ -100,15 +102,23 @@ export function Toolbar(props: { fb: Nitpick }) {
     return anchor.strokes.map((s) => s.map(([x, y]) => `${x + dx},${y + dy}`).join(" "));
   });
 
+  // Where a button for a part can go: inside the view and above the pill, also for a part that is
+  // taller than the screen.
+  const reachable = (y: number, height: number) =>
+    Math.max(8, Math.min(y, viewSize().h - 66 - height));
+  const offScreen = (b: Rect) => b.y + b.h < 0 || b.y > viewSize().h;
+
   const plus = createMemo(() => {
     tick();
     const anchor = ui.hovered();
     if (!anchor || phone() || ui.commenting() || ui.composing() || ui.openId() || ui.listOpen())
       return null;
     const b = boundsOf(placed(anchor).rects);
-    if (!b) return null;
-    return { x: Math.max(4, b.x - 36), y: b.y + Math.min(b.h / 2, 16) - 14, anchor };
+    if (!b || offScreen(b)) return null;
+    return { x: Math.max(4, b.x - 36), y: reachable(b.y + Math.min(b.h / 2, 16) - 14, 28), anchor };
   });
+
+  let pressed = false;
 
   // The Comment bubble: on selected text, or on a tapped part.
   const bubble = createMemo(() => {
@@ -126,14 +136,15 @@ export function Toolbar(props: { fb: Nitpick }) {
       const top = window.visualViewport?.offsetTop ?? 0;
       return {
         x: clampX(line.left - left + line.width / 2),
-        y: phone() ? line.bottom - top + 12 : Math.max(4, line.top - top - 44),
+        y: reachable(phone() ? line.bottom - top + 12 : line.top - top - 44, phone() ? 44 : 36),
         anchor: null,
       };
     }
     const anchor = ui.tapped();
     const b = anchor && boundsOf(placed(anchor).rects);
-    if (!anchor || !b) return null;
-    return { x: clampX(b.x + b.w / 2), y: b.y > 64 ? b.y - 54 : b.y + b.h + 10, anchor };
+    if (!anchor || !b || offScreen(b)) return null;
+    const y = reachable(b.y > 64 ? b.y - 54 : b.y + b.h + 10, 44);
+    return { x: clampX(b.x + b.w / 2), y, anchor };
   });
 
   // Where a card sits: under its target on a wide screen, else docked or above the pill.
@@ -283,9 +294,16 @@ export function Toolbar(props: { fb: Nitpick }) {
               type="button"
               class="bubble"
               style={{ left: `${at().x}px`, top: `${at().y}px` }}
-              onPointerDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                pressed = true;
+              }}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
+              onClick={(e) => {
+                // The tap that brought the bubble up can land on it as a click. Only a press that
+                // began on the bubble, or the keyboard, counts.
+                if (!pressed && e.detail !== 0) return;
+                pressed = false;
                 const anchor = at().anchor ?? ui.selectionAnchor();
                 if (anchor) ui.compose(anchor);
               }}
@@ -299,7 +317,7 @@ export function Toolbar(props: { fb: Nitpick }) {
           {(composing) => (
             <div
               ref={measure}
-              {...cardAt(composing.anchor, ui.snap().page.revision)}
+              {...cardAt(composing.anchor, composing.revision)}
               role="dialog"
               aria-label={`Comment on ${nameOf(composing.anchor)}`}
             >

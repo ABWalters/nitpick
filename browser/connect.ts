@@ -69,7 +69,8 @@ export interface Snapshot {
   drafts: DraftView[];
   asks: AskView[];
   unsent: number; // drafts plus answers not sent yet
-  send: { state: "idle" | "sending" | "failed"; error?: string };
+  // rejected: the server refused the failed round, so it certainly does not have it.
+  send: { state: "idle" | "sending" | "failed"; error?: string; rejected?: boolean };
   saved: boolean; // false when the browser refused to keep the drafts; they live only in this tab
   rounds: { sent: number; read: number }; // rounds the server has, and how many the agent confirmed
   picking: boolean;
@@ -90,7 +91,7 @@ export interface Nitpick {
   fromElement(element: Element): Anchor; // a known part of the page; throws when it is excluded
   // Where an anchor is on the page shown now. It does not check which version it was made on.
   locate(anchor: Anchor): Located;
-  // Changes a comment that is not being sent. It keeps its thread id and its place.
+  // Changes an unsent comment, keeping its thread id and place. Throws when it is being sent.
   edit(post: string, input: { kind: Kind; body: string }): void;
   reply(thread: string, body: string): void;
   resolve(thread: string): void;
@@ -98,7 +99,9 @@ export interface Nitpick {
   answer(ask: string, chosen: string[], text?: string): void; // chosen holds option values
   reveal(thread: string): void; // scrolls to the target and flashes it
   send(): Promise<SendResult>;
-  unsend(): void; // keeps a round that failed as unsent comments, and stops retrying it
+  // Keeps a rejected round as unsent comments, and stops retrying it. Throws when the server may
+  // already have the round (see send.rejected): only Send, which retries it, is safe then.
+  unsend(): void;
   copy(): Promise<CopyResult>;
   subscribe(listener: () => void): () => void;
   getSnapshot(): Snapshot;
@@ -137,6 +140,7 @@ function create(ends: Endpoints): Nitpick {
   let inFlight: Promise<SendResult> | null = null;
   let sending = false;
   let sendError: string | null = null;
+  let sendRejected = false;
   const listeners = new Set<() => void>();
 
   restoreAnswers();
@@ -217,7 +221,9 @@ function create(ends: Endpoints): Nitpick {
 
   function sendStatus(): Snapshot["send"] {
     if (sending) return { state: "sending" };
-    if (local.outbox.length > 0) return { state: "failed", error: sendError ?? NOT_CONFIRMED };
+    if (local.outbox.length > 0) {
+      return { state: "failed", error: sendError ?? NOT_CONFIRMED, rejected: sendRejected };
+    }
     return { state: "idle" };
   }
 
@@ -395,6 +401,7 @@ function create(ends: Endpoints): Nitpick {
     if (fresh().outbox.length === 0) return { ok: false, error: "There is nothing to send yet." };
     sending = true;
     sendError = null;
+    sendRejected = false;
     emit();
     let round = 0;
     try {
@@ -408,6 +415,8 @@ function create(ends: Endpoints): Nitpick {
         });
         if (!outcome.ok) {
           sendError = outcome.error;
+          // Only these answers mean the round was not stored. Anything else may have lost the reply.
+          sendRejected = outcome.status === 400 || outcome.status === 413;
           return { ok: false, error: outcome.error };
         }
         round = outcome.round;
@@ -542,6 +551,9 @@ function create(ends: Endpoints): Nitpick {
 
     edit(post, { kind, body }) {
       const text = checked(kind, body);
+      if (!fresh().posts.some((q) => q.post.id === post && q.post.do === "start")) {
+        throw new Error("This comment is being sent or was sent, so it cannot be changed.");
+      }
       mutate((l) => {
         for (const queued of l.posts) {
           if (queued.post.id !== post || queued.post.do !== "start") continue;
@@ -591,7 +603,11 @@ function create(ends: Endpoints): Nitpick {
 
     unsend() {
       if (fresh().outbox.length === 0) return;
+      if (!sendRejected) {
+        throw new Error("The server may already have this round. Press Send to retry it.");
+      }
       sendError = null;
+      sendRejected = false;
       mutate((l) => {
         // Rounds not confirmed go back to the drafts, ahead of anything written since.
         const posts = l.outbox.flatMap((o) =>

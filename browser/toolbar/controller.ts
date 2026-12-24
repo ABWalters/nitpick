@@ -11,14 +11,25 @@ import { pillShape, type Action } from "./pill.js";
 // rebuild the box.
 export interface Composing {
   anchor: Anchor;
+  revision: number; // the page version the anchor belongs to
   post?: string; // editing this unsent comment
   id?: string; // and its thread
+  was?: { kind: Kind; body: string }; // what it said when opened
+  locked?: boolean; // in a round the server may have: read only until a retry
 }
 
 // The screens that get the docked, touch-sized layout.
 export const PHONE = "(max-width: 640px), (pointer: coarse)";
 
 const NEXT_KIND: Record<Kind, Kind> = { change: "question", question: "note", note: "change" };
+
+function stored(key: string): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
 
 export type Controller = ReturnType<typeof createController>;
 
@@ -37,7 +48,9 @@ export function createController(fb: Nitpick) {
   const [justSent, setJustSent] = createSignal(false);
   const [note, setNote] = createSignal(""); // a passing message: an error, or "Copied"
   const [copyText, setCopyText] = createSignal<string | null>(null);
-  const [replies, setReplies] = createSignal<Record<string, string>>({});
+  // Reply text that is not queued yet is kept, so it survives going to another version.
+  const repliesKey = `nitpick-replies:${fb.getSnapshot().page.id}`;
+  const [replies, setReplies] = createSignal<Record<string, string>>(stored(repliesKey));
   const [fresh, setFresh] = createSignal<string | null>(null); // the pin that pops in
   const [hint, setHint] = createSignal(true);
   let kindSet = false;
@@ -186,19 +199,27 @@ export function createController(fb: Nitpick) {
   }
 
   // ---- the comment box ----
-  function compose(anchor: Anchor, edit?: Item): void {
+  function compose(anchor: Anchor, edit?: Item, locked = false): void {
     keep();
     close();
     document.getSelection()?.removeAllRanges();
     kindSet = edit !== undefined;
+    const revision = edit?.revision ?? snap().page.revision;
     batch(() => {
       setHint(false);
       setBody(edit?.body ?? "");
       setKind(edit?.kind ?? "change");
-      setComposing({ anchor, ...(edit?.draft ? { post: edit.draft.id, id: edit.id } : {}) });
+      setComposing({
+        anchor,
+        revision,
+        locked,
+        ...(edit?.draft
+          ? { post: edit.draft.id, id: edit.id, was: { kind: edit.kind, body: edit.body } }
+          : {}),
+      });
     });
     // On a phone the box covers the bottom of the screen, so bring the target above it.
-    if (phoneRoom()) queueMicrotask(() => show(anchor, phoneRoom()));
+    if (phoneRoom() && here(revision)) queueMicrotask(() => show(anchor, phoneRoom()));
   }
 
   function type(text: string): void {
@@ -217,11 +238,17 @@ export function createController(fb: Nitpick) {
     if (!open) return false;
     const text = body().trim();
     setComposing(null);
-    if (!text) return false;
+    if (open.locked || !text) return false;
+    if (open.was && open.was.body === text && open.was.kind === kind()) return false;
     try {
       if (open.post) {
-        fb.edit(open.post, { kind: kind(), body: text });
-        return true;
+        try {
+          fb.edit(open.post, { kind: kind(), body: text });
+          return true;
+        } catch {
+          // Another tab sent it meanwhile. The changed text must not be lost.
+          tell("That comment was already sent. Your change is a new comment.");
+        }
       }
       const id = fb.comment({ kind: kind(), anchor: open.anchor, body: text });
       setFresh(id);
@@ -232,6 +259,12 @@ export function createController(fb: Nitpick) {
       setComposing(open);
       return false;
     }
+  }
+
+  // Before leaving the page: false when an open text could not be kept.
+  function leave(): boolean {
+    keep();
+    return composing() === null;
   }
 
   function discard(): void {
@@ -257,14 +290,20 @@ export function createController(fb: Nitpick) {
   const phoneRoom = () => (matchMedia(PHONE).matches ? 220 : 0);
 
   function openItemById(id: string): void {
-    const item = byId().get(id);
-    if (!item) return;
+    // First, so that what is in the box is saved before the item is read.
     stopCommenting();
     close();
+    let item = byId().get(id);
+    if (!item) return;
     if (item.state === "draft") {
-      if (snap().send.state === "sending") return;
-      if (item.draft?.sending) fb.unsend(); // a failed round goes back to unsent comments first
-      compose(item.anchor, item);
+      const { state, rejected } = snap().send;
+      if (state === "sending") return;
+      // A rejected round goes back to unsent comments. Otherwise the server may have it.
+      if (item.draft?.sending && rejected) {
+        fb.unsend();
+        item = byId().get(id) ?? item;
+      }
+      compose(item.anchor, item, item.draft?.sending === true);
     } else setOpenId(id);
     if (here(item.revision)) {
       show(item.anchor, phoneRoom());
@@ -301,6 +340,11 @@ export function createController(fb: Nitpick) {
 
   function setReply(id: string, text: string): void {
     setReplies({ ...replies(), [id]: text });
+    try {
+      localStorage.setItem(repliesKey, JSON.stringify(replies()));
+    } catch {
+      // Then it holds for this load only.
+    }
   }
 
   function reply(id: string): boolean {
@@ -389,7 +433,7 @@ export function createController(fb: Nitpick) {
     else if (action === "send") void send();
     else if (action === "copy") void copy();
     else if (action === "next") next();
-    else location.href = base();
+    else if (leave()) location.href = base();
   }
 
   // One step back. True when there was something to leave.
@@ -441,6 +485,7 @@ export function createController(fb: Nitpick) {
     cycleKind,
     keep,
     discard,
+    leave,
     remove,
     openItemById,
     showAsk,

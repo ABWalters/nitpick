@@ -154,6 +154,7 @@ await fb.copy(); // unsent comments, or else the last round
 const known = fb.fromElement(element); // an anchor for a part you already have
 fb.locate(anchor); // { status: "available", target } or "missing" / "ambiguous" / "unsupported"
 fb.edit(draftId, { kind: "note", body: "Shorter" }); // an unsent comment keeps its thread
+fb.unsend(); // only when getSnapshot().send.rejected: otherwise the server may have the round
 fb.subscribe(() => render(fb.getSnapshot()));
 ```
 

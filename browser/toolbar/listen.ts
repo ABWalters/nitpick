@@ -110,7 +110,9 @@ export function listen(ui: Controller, phone: () => boolean, moved: () => void):
       const block = blockAt(event.target);
       if (!block) return leave();
       clearTimeout(leaving);
-      if (block === hoverBlock || (hoverBlock?.isConnected && block.contains(hoverBlock))) return;
+      // The offer may have been closed since: then the same block gets it again.
+      const offered = ui.hovered() !== null && hoverBlock?.isConnected;
+      if (offered && (block === hoverBlock || block.contains(hoverBlock))) return;
       hoverBlock = block;
       ui.setHovered(anchorAt(event.target)?.anchor ?? null);
     },
@@ -130,7 +132,7 @@ export function listen(ui: Controller, phone: () => boolean, moved: () => void):
     "resize",
     () => {
       const open = ui.composing();
-      if (phone() && open) ui.show(open.anchor, 220);
+      if (phone() && open && ui.here(open.revision)) ui.show(open.anchor, 220);
     },
     passive,
   );

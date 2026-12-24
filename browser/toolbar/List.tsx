@@ -39,7 +39,9 @@ export function List(props: { ui: Controller; phone: boolean }) {
         </Show>
       </button>
       <Show when={!ui.here(item.revision)}>
-        <a href={ui.versionUrl(item.revision)}>Version {item.revision}</a>
+        <a href={ui.versionUrl(item.revision)} onClick={(e) => ui.leave() || e.preventDefault()}>
+          Version {item.revision}
+        </a>
       </Show>
     </div>
   );
