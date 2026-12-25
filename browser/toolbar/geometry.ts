@@ -1,6 +1,6 @@
 // Where things are, in the coordinates of the toolbar layer (the visible part of the page).
 import type { Anchor } from "../../core/types.js";
-import { clipToScrollers } from "../clip.js";
+import { clipBounds, clipToScrollers } from "../clip.js";
 import type { Located } from "../locate.js";
 
 export interface Rect {
@@ -77,18 +77,15 @@ export function shownPart(found: Located, box: Rect): Rect | null {
 // Whether a point of the target is cut off by a scrolling area around it.
 export function clipped(found: Located, x: number, y: number): boolean {
   if (found.status !== "available") return true;
+  const element = elementOf(found.target);
+  if (!element) return false;
+  const bounds = clipBounds(element);
   const off = offset();
-  for (let el = elementOf(found.target)?.parentElement; el && el !== document.body;) {
-    const style = getComputedStyle(el);
-    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
-      const r = el.getBoundingClientRect();
-      const px = x + off.x;
-      const py = y + off.y;
-      if (px < r.left - 16 || px > r.right + 16 || py < r.top - 4 || py > r.bottom + 4) return true;
-    }
-    el = el.parentElement;
-  }
-  return false;
+  const px = x + off.x;
+  const py = y + off.y;
+  return (
+    px < bounds.left - 16 || px > bounds.right + 16 || py < bounds.top - 4 || py > bounds.bottom + 4
+  );
 }
 
 // Scrolls a target into the visible part, leaving `room` pixels free at the bottom for a card.

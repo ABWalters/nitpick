@@ -29,10 +29,10 @@ export function captureDrawing(
   hitAt: HitTest,
 ): Captured | string {
   const scroll = scrollOffset();
-  const touched = touchedElements(strokes, root, hitAt, scroll);
+  const touched = innermost(touchedElements(strokes, root, hitAt, scroll));
   let on: Target;
   try {
-    on = captureTarget(commonAncestor([...touched], root), root);
+    on = captureTarget(commonAncestor(touched, root), root);
   } catch (err) {
     return err instanceof Error ? err.message : "This part of the page cannot take a drawing.";
   }
@@ -40,7 +40,7 @@ export function captureDrawing(
   const origin = originOf(onElement, scroll);
 
   const touches: DrawingDraft["touches"] = [];
-  for (const element of [...touched].slice(0, MAX_TOUCHES)) {
+  for (const element of touched.slice(0, MAX_TOUCHES)) {
     if (!isRendered(element)) continue;
     try {
       const ref = captureTarget(element, root).ref;
@@ -81,6 +81,16 @@ function touchedElements(
     });
   }
   return found;
+}
+
+// The touched elements that do not hold another touched one. Ink passing over the empty space round a
+// mock also touches the strip it sits in; the strip is not what the ink is on, and it moves as the
+// strip scrolls, so it must not decide the place.
+function innermost(elements: Set<Element>): Element[] {
+  const all = [...elements];
+  return all.filter(
+    (element) => !all.some((other) => other !== element && element.contains(other)),
+  );
 }
 
 // The nearest element that contains every touched element. The page itself when nothing is touched.

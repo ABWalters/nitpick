@@ -41,10 +41,13 @@ describe("overlays on sideways scrollers", () => {
 
   const ui = (page: Page, selector: string) => page.locator(`nitpick-ui ${selector}`);
 
+  // A new session on the page (`html` by default), in a browser context of its own.
   async function withPage(
     run: (page: Page) => Promise<void>,
     options: BrowserContextOptions = {},
+    html = PAGE,
   ): Promise<void> {
+    await writeFile(box.htmlFile, html);
     const { token } = parseOpen((await cli(["open", box.htmlFile], box.env)).stdout);
     const context = await browser.newContext(options);
     try {
@@ -200,4 +203,125 @@ describe("overlays on sideways scrollers", () => {
       },
       { viewport: { width: 1000, height: 800 } },
     ));
+
+  test("a drawing stroke that runs into the strip's gap stays on its mock as the strip scrolls", () =>
+    withPage(
+      async (page) => {
+        const at = await page.locator('[data-nitpick-id="phone-1"]').boundingBox();
+        assert.ok(at);
+        const y = at.y + at.height / 2;
+        // From inside the mock out into the gap between mocks, which is the strip itself.
+        await startPicking(page);
+        await ui(page, '.pill [data-a="draw"]').first().click();
+        await page.mouse.move(at.x + 30, y);
+        await page.mouse.down();
+        await page.mouse.move(at.x + 232, y, { steps: 12 });
+        await page.mouse.up();
+        await ui(page, '.pill [data-a="drawn"]').first().click();
+        await ui(page, '.card[role="dialog"] textarea').first().fill("gap");
+        await ui(page, '[data-a="add"]').click();
+        await ui(page, "canvas.live").waitFor();
+        const sample = (x: number) => sampleInk(page, { x, y });
+        assert.equal(await sample(at.x + 200), true);
+        await page.evaluate(() => {
+          document.getElementById("strip")!.scrollLeft = 60;
+        });
+        await page.waitForTimeout(300);
+        assert.equal(await sample(at.x + 200), false, "the ink should not stay where it was");
+        assert.equal(await sample(at.x + 140), true, "the ink should move with the mock");
+      },
+      { viewport: { width: 1000, height: 800 } },
+    ));
+
+  test("a drawing below short content stays visible", () =>
+    withPage(
+      async (page) => {
+        await startPicking(page);
+        await ui(page, '.pill [data-a="draw"]').first().click();
+        await page.mouse.move(100, 300);
+        await page.mouse.down();
+        await page.mouse.move(300, 300, { steps: 10 });
+        await page.mouse.up();
+        await ui(page, '.pill [data-a="drawn"]').first().click();
+        await ui(page, '.card[role="dialog"] textarea').first().fill("below");
+        await ui(page, '[data-a="add"]').click();
+        await ui(page, "canvas.live").waitFor();
+        assert.equal(await sampleInk(page, { x: 200, y: 300 }), true);
+      },
+      { viewport: { width: 1000, height: 800 } },
+      SHORT_PAGE,
+    ));
+
+  test("a pin for a badge that an unpositioned clipper does not cut stays", () =>
+    withPage(
+      async (page) => {
+        await page.locator('[data-nitpick-id="badge"]').hover();
+        await ui(page, ".plus").click();
+        await ui(page, '.card[role="dialog"] textarea').first().fill("badge");
+        await ui(page, '[data-a="add"]').click();
+        await ui(page, ".pin").first().waitFor();
+        assert.equal(await ui(page, ".pin").count(), 1);
+      },
+      { viewport: { width: 1000, height: 800 } },
+      BADGE_PAGE,
+    ));
+
+  test("a pick box keeps the full height of a mock that sticks out of a sideways-only strip", () =>
+    withPage(
+      async (page) => {
+        await startPicking(page);
+        const at = await page.locator('[data-nitpick-id="tall"]').boundingBox();
+        assert.ok(at);
+        await page.mouse.move(at.x + 100, at.y + 300);
+        await page.waitForTimeout(100);
+        const shown = await boxRect(page);
+        assert.equal(shown.hidden, false);
+        assert.ok(Math.abs(shown.h - at.height) <= 2, JSON.stringify({ shown, at }));
+      },
+      { viewport: { width: 1000, height: 800 } },
+      CLIP_AXIS_PAGE,
+    ));
 });
+
+// Ink on the live page: whether any pixel near a point of the page is painted.
+function sampleInk(page: Page, point: { x: number; y: number }): Promise<boolean> {
+  return page
+    .locator("nitpick-ui canvas.live")
+    .evaluate((canvas: HTMLCanvasElement, at: { x: number; y: number }) => {
+      const dpr = window.devicePixelRatio || 1;
+      const ctx = canvas.getContext("2d")!;
+      const pixels = ctx.getImageData(
+        Math.round(at.x * dpr) - 6,
+        Math.round(at.y * dpr) - 6,
+        13,
+        13,
+      ).data;
+      return pixels.some((value, index) => index % 4 === 3 && value > 0);
+    }, point);
+}
+
+const SHORT_PAGE = `<!doctype html><html><head><title>Board</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;font:16px system-ui"><p style="margin:8px">Short note.</p></body></html>`;
+
+// A badge that an unpositioned box with hidden overflow does not cut: its containing block is the
+// frame, which is taller than the box.
+const BADGE_PAGE = `<!doctype html><html><head><title>Board</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;font:16px system-ui">
+<div style="position:relative;height:300px;margin:16px">
+  <div style="overflow:hidden;height:100px">
+    <div data-nitpick-id="badge" style="position:absolute;top:150px;left:10px;width:80px;height:30px;
+background:#ddd">Badge</div>
+  </div>
+</div>
+<div style="height:1200px"></div></body></html>`;
+
+// A strip that clips sideways only: a mock taller than the strip shows all its height.
+const CLIP_AXIS_PAGE = `<!doctype html><html><head><title>Board</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;font:16px system-ui">
+<div style="overflow-x:clip;overflow-y:visible;height:120px;width:100%;white-space:nowrap;margin-top:16px">
+  <div data-nitpick-id="tall" style="display:inline-block;width:200px;height:440px;border:1px solid #888">Tall</div>
+</div>
+<div style="height:1200px"></div></body></html>`;

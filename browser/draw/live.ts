@@ -3,7 +3,7 @@
 // Otherwise nothing is drawn. The picture an agent reads is the real record either way.
 import type { Anchor } from "../../core/types.js";
 import { resolveElement } from "../../anchors/elements.js";
-import { boxOf, clipToScrollers, type Box } from "../clip.js";
+import { clipToScrollers, type Box } from "../clip.js";
 import { inkColours, uiRoot } from "../host.js";
 import { paintInk } from "./ink.js";
 
@@ -94,7 +94,10 @@ function placeOf(anchor: DrawingAnchor): { left: number; top: number; shown: Box
     const now = [r.left - rect.left, r.top - rect.top, r.width, r.height];
     if (now.some((value, index) => Math.abs(value - (box[index] ?? 0)) > TOLERANCE)) return null;
   }
-  const shown = clipToScrollers(boxOf(on.element), on.element);
+  // The ink may run past its element's own box (a drawing below short content), so what is cut is
+  // the view, by the areas around the element.
+  const view = { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+  const shown = clipToScrollers(view, on.element);
   if (!shown) return null;
   return { left: rect.left, top: rect.top, shown };
 }
