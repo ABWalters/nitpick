@@ -1,6 +1,5 @@
 // Test helpers: a temporary state folder, the CLI as a child process, and raw HTTP requests.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -30,7 +29,7 @@ after(async () => {
 
 // A state folder of its own, under XDG_STATE_HOME. The only environment variable a test sets.
 export async function sandbox(): Promise<Sandbox> {
-  const base = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir();
+  const base = tmpdir();
   const dir = await mkdtemp(join(base, "nitpick-test-"));
   const stateDir = join(dir, "state", "nitpick");
   const socketPath = join(stateDir, "agent.sock");
