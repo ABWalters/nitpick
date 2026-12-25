@@ -32,10 +32,17 @@ You publish the page, wait for a round, read it, reply in each thread and confir
    - `--public-url <https://origin>`: the address used in links, such as `https://pages.example.test`.
      Only for a proxy the user has set up. The proxy must serve that address and forward it to the
      loopback port. Do not combine it with `--tailscale`.
-   - `--port <n>` or `--port auto`: a fixed port, or any free one. The default is 8787. Use `auto`
-     when 8787 is busy.
+   - `--port <n>`, `--port <from>-<to>` or `--port auto`: a fixed port, the first free port in a range
+     (such as `--port 8787-8800`), or any free one. The default is 8787. Use `auto` or a range when
+     8787 is busy.
      A running server keeps its flags. If a command asks for a flag the running server does not have,
      it stops and says so. Then tell the user, and run `nitpick stop` only if the user agrees.
+   - `--timeout <duration>`: stops the server after that long with no activity, so it does not run
+     on for good. Use `--timeout 24h` on `wait` so the reviewer has a day. The server stops only when
+     nobody loads the page, sends a round or runs a command for that long. A blocked `wait` does not
+     count. When the timeout passes, a waiting `wait` exits with code 3 and says the server timed out.
+     Its message gives the exact `--port` to start again with, so run `wait <file.html>` with that
+     port and the same flags to get the same link back.
 3. **Read.** When `wait` ends, run `nitpick read <id>`. For each thread it prints the target, the
    earlier conversation, the new comments and two reply commands. It also prints the answers to the
    page's questions. Read all of it before you act. Reading does not confirm anything.

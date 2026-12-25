@@ -9,12 +9,14 @@ import {
   defaultsFor,
   flagsOf,
   publicUrlOf,
-  parsePort,
+  parsePortSpec,
   pathsFrom,
   type Paths,
+  type PortSpec,
   type Requested,
 } from "./config.js";
 import { gatherFiles, type WireFile } from "./files.js";
+import { formatDuration, parseDuration } from "./duration.js";
 import { ensureServer, stopRunning, type Running } from "./launch.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { startServer } from "./server.js";
@@ -37,8 +39,11 @@ const USAGE = `usage:
   nitpick stop                                 stop the background server
 
 server flags (open, publish, wait, serve):
-  --port <n|auto>  loopback port of the page server; auto picks a free one (default 8787).
-                   With --tailscale, the same number is the tailnet HTTPS port.
+  --port <n|from-to|auto>
+                   loopback port of the page server (default 8787). A range such as 8787-8800
+                   takes its first free port, both ends included. auto picks any free one.
+                   With --tailscale, the same number is the tailnet HTTPS port, and a range
+                   skips the ports that tailscale already serves.
   --public-url <https://origin>
                    the address that links use, as given, such as https://box.example.test or
                    http://box.local:8787. Without --tailscale, your own proxy must serve that
@@ -47,8 +52,16 @@ server flags (open, publish, wait, serve):
                    HTTPS at this computer's tailnet name. The mapping ends with the server, and
                    it never replaces an existing mapping. auto picks a port that tailscale does
                    not use.
+  --timeout <duration>
+                   the server stops after this long with no activity, such as 30m, 24h or 7d
+                   (units s, m, h, d; up to 365d). Activity is an agent command, or a reviewer
+                   loading a page or sending a round. Background refresh and a blocked wait do
+                   not count. Commands share one server, so the longest timeout wins. A command
+                   without the flag changes nothing. Without any, the server runs until stopped.
   Without --public-url or --tailscale, links are on this computer only. A running server keeps its
-  flags: a flag that differs from them is refused until nitpick stop.
+  flags: a flag that differs from them is refused until nitpick stop. A different --timeout is not.
+
+exit codes: 0 done, 1 error, 2 usage, 3 a wait ended because the server timed out.
 
 files: --asset <file> (repeatable) and --assets <folder> (repeatable). Paths are relative to the
 page's folder.`;
@@ -59,12 +72,17 @@ interface Parsed {
   folders: string[];
   resolve: boolean;
   seen?: string;
-  port?: number | "auto";
+  port?: PortSpec;
   publicUrl?: string;
   tailscale: boolean;
+  timeoutMs?: number;
+  implicit: boolean;
 }
 
 class UsageError extends Error {}
+
+// The exit code of a wait that ended because the server timed out, so a script can tell it apart.
+const TIMED_OUT_EXIT = 3;
 
 // The commands that take server flags.
 const FLAG_COMMANDS = new Set(["open", "publish", "wait", "serve"]);
@@ -73,6 +91,9 @@ async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   try {
     const args = parse(rest);
+    if (args.implicit && command !== "serve") {
+      throw new UsageError("--implicit is set by nitpick itself, for serve only");
+    }
     if (usesFlags(args) && !FLAG_COMMANDS.has(command ?? "")) {
       throw new UsageError(
         `the server flags are for open, publish, wait and serve, not ${command}`,
@@ -112,7 +133,7 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-const VALUE_OPTIONS = ["--asset", "--assets", "--seen", "--port", "--public-url"];
+const VALUE_OPTIONS = ["--asset", "--assets", "--seen", "--port", "--public-url", "--timeout"];
 
 function parse(args: string[]): Parsed {
   const parsed: Parsed = {
@@ -121,11 +142,13 @@ function parse(args: string[]): Parsed {
     folders: [],
     resolve: false,
     tailscale: false,
+    implicit: false,
   };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
     if (arg === "--resolve") parsed.resolve = true;
     else if (arg === "--tailscale") parsed.tailscale = true;
+    else if (arg === "--implicit") parsed.implicit = true;
     else if (VALUE_OPTIONS.includes(arg)) {
       const value = args[++i];
       if (value === undefined || value === "") throw new UsageError(`${arg} needs a value`);
@@ -133,7 +156,8 @@ function parse(args: string[]): Parsed {
       else if (arg === "--assets") parsed.folders.push(value);
       else if (arg === "--seen") parsed.seen = value;
       else if (arg === "--public-url") parsed.publicUrl = publicUrlOf(value);
-      else parsed.port = value === "auto" ? "auto" : parsePort(value);
+      else if (arg === "--timeout") parsed.timeoutMs = parseDuration(value);
+      else parsed.port = parsePortSpec(value);
     } else if (arg.startsWith("--") && arg !== "-") {
       throw new UsageError(`unknown option ${arg}\n${USAGE}`);
     } else parsed.positional.push(arg);
@@ -146,8 +170,19 @@ function parse(args: string[]): Parsed {
   return parsed;
 }
 
-function usesFlags(args: Parsed): boolean {
+// Whether the command names a port, a public address or tailscale. A timeout alone does not count,
+// since it does not choose where the server listens.
+function hasLinkFlags(args: Parsed): boolean {
   return args.port !== undefined || args.publicUrl !== undefined || args.tailscale;
+}
+
+function usesFlags(args: Parsed): boolean {
+  return (
+    args.port !== undefined ||
+    args.publicUrl !== undefined ||
+    args.tailscale ||
+    args.timeoutMs !== undefined
+  );
 }
 
 // The flags a command gave. Omitted flags stay undefined, so they accept the running server.
@@ -156,6 +191,7 @@ function requestedOf(args: Parsed): Requested {
   if (args.port !== undefined) requested.port = args.port;
   if (args.publicUrl !== undefined) requested.publicUrl = args.publicUrl;
   if (args.tailscale) requested.tailscale = true;
+  if (args.timeoutMs !== undefined) requested.timeoutMs = args.timeoutMs;
   return requested;
 }
 
@@ -166,9 +202,16 @@ async function serve(args: Parsed): Promise<number> {
   process.once("SIGINT", shutDown);
   process.once("SIGTERM", shutDown);
   const config = { ...pathsFrom(process.env), ...defaultsFor(requestedOf(args)) };
-  const server = await startServer(config, { onStop: shutDown });
+  const server = await startServer(config, {
+    onStop: shutDown,
+    timeoutMs: args.timeoutMs,
+    implicit: args.implicit,
+  });
   console.log(`nitpick: version ${VERSION}, pages at ${server.origin} (port ${server.port})`);
   console.log(`nitpick: agent socket ${server.socketPath}`);
+  if (server.timeoutMs !== undefined) {
+    console.log(`nitpick: stops after ${formatDuration(server.timeoutMs)} with no activity`);
+  }
   await stopped;
   await server.close();
   return 0;
@@ -238,7 +281,8 @@ async function waitCommand(args: Parsed): Promise<number> {
       throw new UsageError("--asset and --assets are for a page file, not a session id");
     }
     const paths = pathsFrom(process.env);
-    await ensureServer(paths, requestedOf(args));
+    // A wait with no server flags is link-less, like read: it starts the server implicitly.
+    await ensureServer(paths, { ...requestedOf(args), implicit: !hasLinkFlags(args) });
     return await waitFor(paths, target);
   }
   return await waitForFile(target, args);
@@ -278,12 +322,25 @@ async function waitForFile(file: string, args: Parsed): Promise<number> {
   }
   await say(`Open in your browser: ${url}`);
   await say(linkNote(server));
+  if (server.timeoutMs !== undefined) {
+    await say(
+      `This server stops after ${formatDuration(server.timeoutMs)} with no activity. ` +
+        "A reviewer's page load or Send keeps it running.",
+    );
+  }
   return await waitFor(paths, id);
 }
 
-// Blocks until the session has an unread round, then prints the command for it.
+// Blocks until the session has an unread round, then prints the command for it. When the server
+// stops for its timeout first, says so and exits with TIMED_OUT_EXIT.
 async function waitFor(paths: Paths, id: string): Promise<number> {
-  const reply = await send(paths, { cmd: "wait", id });
+  const reply = await request(paths.socketPath, { cmd: "wait", id });
+  if (reply.timedOut === true) {
+    console.error(`nitpick: ${String(reply.error)}`);
+    return TIMED_OUT_EXIT;
+  }
+  if (reply.ok !== true)
+    throw new Error(String(reply.error ?? "the nitpick server refused the command"));
   await say(
     `nitpick: session ${id} has ${String(reply.unread)} unread round(s). Run: nitpick read ${id}`,
   );
@@ -413,7 +470,7 @@ async function pending(): Promise<number> {
 // Sends one command, with no flags asked for: a running server is used as it is.
 async function call(body: Record<string, unknown>): Promise<Reply> {
   const paths = pathsFrom(process.env);
-  await ensureServer(paths, {});
+  await ensureServer(paths, { implicit: true });
   return send(paths, body);
 }
 

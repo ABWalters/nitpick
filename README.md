@@ -57,14 +57,37 @@ From a checkout, run `pnpm run build` first, then `node dist/node/cli.js wait bo
 Every server flag is on the command line. Nothing is saved between runs, and no environment variable
 changes the server.
 
-| Flag                            | Meaning                                                                                                                                                        |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--port <n\|auto>`              | Loopback port of the page server. `auto` picks a free port. Default `8787`. With `--tailscale`, the same number is the tailnet HTTPS port.                     |
-| `--public-url <https://origin>` | The address that links use, as given, such as `https://box.example.test` or `http://box.local:8787`. The Host check accepts its host name. A full origin only. |
-| `--tailscale`                   | Runs `tailscale serve` in the foreground for this server: the same port over HTTPS at this computer's tailnet name. The name comes from tailscale.             |
+| Flag                            | Meaning                                                                                                                                                                                                                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <n\|from-to\|auto>`     | Loopback port of the page server. A range such as `8787-8800` takes its first free port, both ends included. `auto` picks any free port. Default `8787`. With `--tailscale`, the same number is the tailnet HTTPS port, and a range skips the ports tailscale already serves. |
+| `--public-url <https://origin>` | The address that links use, as given, such as `https://box.example.test` or `http://box.local:8787`. The Host check accepts its host name. A full origin only.                                                                                                                |
+| `--tailscale`                   | Runs `tailscale serve` in the foreground for this server: the same port over HTTPS at this computer's tailnet name. The name comes from tailscale.                                                                                                                            |
+| `--timeout <duration>`          | Stops the server after this long with no activity, such as `30m`, `24h` or `7d`. Units `s`, `m`, `h`, `d`; up to `365d`. Default: run until stopped.                                                                                                                          |
 
 Flags are given to `open`, `publish`, `wait` and `serve`. Without `--public-url` or `--tailscale`,
 links are for this computer only.
+
+**`--timeout`** stops the server when nothing has happened for that long, so a server that nobody
+will use does not stay running. Activity is an agent command (`open`, `publish`, `wait`, `read`,
+`reply`, and the rest), a reviewer loading a page, a drawing's picture being saved, or a reviewer's
+Send. Typing a comment does not count: it stays in the browser until a Send. The toolbar's background
+refresh does not count, and neither does a `wait` that is blocked, so an agent that waits and dies
+does not keep the server alive. `--timeout 24h` lets an agent wait for a day.
+
+Commands share one server, so the longest timeout wins. A later command may lengthen the timeout, but
+it never shortens it, and a command without `--timeout` changes nothing. Unlike the other server
+flags, a different `--timeout` is not refused. When the timeout passes, the server shuts down cleanly:
+it removes its `tailscale serve` mapping and keeps its data. A `wait` that is blocked then prints that
+the server timed out, with how to start it again, and exits with code 3. Starting again with the same
+`--port`, `--public-url` or `--tailscale` gives the same links.
+
+**`--port <from>-<to>`** gives the server a range of ports to choose from. It takes the first one that
+is free, so `--port 8787-8800` may serve on 8789 when 8787 and 8788 are busy. If none is free, the
+command fails and names the range. With `--tailscale`, the range also skips the ports that tailscale
+already serves. A range can be given in place of a number on every command that takes `--port`.
+The link carries the port that was taken, so a later command with `--port 8787-8800` finds the same
+server. A running server meets a range only when its port is inside it, and is refused otherwise.
+A single port that is busy is still an error, and it names `auto` and a range as the other ways.
 
 **`--public-url` without `--tailscale`** does not start HTTPS or a proxy. Links use the address as
 given, so your own proxy must serve that address and forward it to `127.0.0.1:<port>`. Use an
@@ -84,6 +107,13 @@ keeps its mapping for a while. The next command that starts a server with `--tai
 `tailscale-serve.json` in the state folder, and only when that server is gone and the process still
 runs with the recorded port. Until one of those commands runs, the mapping still answers, and it
 returns errors because its server is gone.
+
+**A command with no server flags** (`read`, `reply`, `ack`, `show`, `pending`, and `wait <id>`) starts
+a server when none runs. That server takes port 8787, or the first free port above it when 8787 is busy.
+It is marked as started without flags. A later command that gives flags the server does not have
+replaces it: the old server stops and the new one starts with those flags, and it keeps the timeout it
+had. Links on the old port stop working, so a reviewer on that page must reopen the link. A flagged
+server is never replaced this way.
 
 A running server keeps its settings. A command that gives no flag uses the running server. A command
 that gives a flag the server does not have is refused, and the message names the server's flags.

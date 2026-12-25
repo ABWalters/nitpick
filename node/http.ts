@@ -75,6 +75,9 @@ async function handle(
   }
   const latest = LATEST_PAGE.exec(url.pathname) ?? VERSION_PAGE.exec(url.pathname);
   if (latest && method === "GET") {
+    // A reviewer opening the page is activity. The toolbar's background refresh reads the session
+    // instead, and does not count.
+    ctx.idle.touch();
     const version = latest[2] === undefined ? undefined : Number(latest[2]);
     const html = await pageFor(ctx, latest[1] ?? "", version);
     return send(res, 200, html, "text/html; charset=utf-8", {
@@ -87,6 +90,7 @@ async function handle(
   }
   const rounds = ROUNDS.exec(url.pathname);
   if (rounds && method === "POST") {
+    ctx.idle.touch(); // a Send
     const at = new Date().toISOString();
     const entry = parseRound(parseJson(await readBody(req, MAX_ROUND_BODY_BYTES)), at);
     const sent = await sendRound(ctx, rounds[1] ?? "", entry);
@@ -98,6 +102,7 @@ async function handle(
   }
   const pictures = PICTURES.exec(url.pathname);
   if (pictures && method === "POST") {
+    ctx.idle.touch(); // a reviewer's drawing is saved; typing alone reaches the server only on a Send
     const bytes = parsePicture(parseJson(await readBody(req, MAX_PICTURE_BODY_BYTES)));
     const file = await savePicture(ctx, pictures[1] ?? "", bytes);
     return json(res, 201, { ok: true, file });

@@ -7,10 +7,12 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import type { Config } from "./config.js";
+import { flagsOf, type Config, type Settings } from "./config.js";
 import { startAgentSocket, type AgentSocket } from "./agent.js";
+import { formatDuration } from "./duration.js";
 import { createHandler } from "./http.js";
 import { Hub } from "./hub.js";
+import { IdleTimer } from "./idle.js";
 import { takeLock, type Lock } from "./lock.js";
 import { allowedHosts } from "./security.js";
 import type { Context } from "./service.js";
@@ -35,13 +37,28 @@ export interface RunningServer {
   origin: string;
   publicUrl: string | undefined;
   tailscale: boolean;
+  timeoutMs: number | undefined; // the idle limit in force, if any
   socketPath: string;
   close(): Promise<void>;
 }
 
 export interface ServerOptions {
-  // Called when the server should shut down: `nitpick stop`, a signal, or tailscale serve ending.
+  // Called when the server should shut down: `nitpick stop`, a signal, tailscale serve ending, or
+  // the idle timeout passing.
   onStop?: () => void;
+  timeoutMs?: number; // stop after this long with no activity; without it, run until stopped
+  implicit?: boolean; // started by a command that gave no server flags
+}
+
+// What a `wait` that the server ends for its timeout is told. `restart` is the exact flags of the
+// server that ended, with its real port, so the same links come back. A port picked by a range or
+// by auto could differ on the next start, and the unsent drafts in the browser would be orphaned.
+export function timedOutMessage(limit: string, restart: string): string {
+  return (
+    `the nitpick server timed out: it shut down after ${limit} with no activity (its --timeout). ` +
+    "Its pages and rounds are kept. Run the command again with " +
+    `${restart} to keep the same links, and add --timeout for a new limit.`
+  );
 }
 
 export async function startServer(
@@ -75,39 +92,46 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     warn(`ended a tailscale serve on port ${ended} left by a killed server.`);
 
   let tailnet: string | undefined;
-  let port = config.port;
+  let used = new Map<number, string>();
   if (config.tailscale) {
     tailnet = await tailnetName();
-    const used = await servedPorts(tailnet);
-    if (port === 0) port = await freePort(used);
-    const other = used.get(port);
-    if (other !== undefined) {
-      throw new Error(
-        `Tailscale already serves port ${port} on https://${tailnet}:${port} for ${other}. ` +
-          "Not replacing it. Use another --port, or --port auto. Look at the mappings with: " +
-          "tailscale serve status",
-      );
-    }
+    used = await servedPorts(tailnet);
   }
 
   const http = createHttpServer();
-  await listenLoopback(http, port);
-  const bound = (http.address() as AddressInfo).port;
+  const bound = await listenPort(http, config, used, tailnet);
   const origin = originOf(config.publicUrl, bound, tailnet);
   const stop = options.onStop ?? (() => {});
+  let agent: AgentSocket | undefined;
+  // Runs once the limit passes with no activity. The blocked waits are told first, so they can
+  // say why, and then the server shuts down the same way as `nitpick stop`.
+  const idle = new IdleTimer(() => {
+    const limit = formatDuration(idle.limitMs ?? 0);
+    warn(`no activity for ${limit}, so the server stops. Its pages and rounds are kept.`);
+    void (async () => {
+      const restart = flagsOf({
+        port: bound,
+        publicUrl: config.publicUrl,
+        tailscale: config.tailscale,
+      });
+      await agent?.endWaits(timedOutMessage(limit, restart));
+      stop();
+    })();
+  });
   const ctx: Context = {
     store,
     hub: new Hub(),
+    idle,
     origin,
     stop,
     port: bound,
     publicUrl: config.publicUrl,
     tailscale: config.tailscale,
+    implicit: options.implicit === true,
   };
   http.on("request", createHandler(ctx, allowedHosts(origin), script));
 
   let serve: TailscaleServe | undefined;
-  let agent: AgentSocket;
   try {
     if (tailnet) serve = await startTailscaleServe(bound, tailnet, config.stateDir, stop);
     agent = await startAgentSocket(config.socketPath, ctx);
@@ -116,18 +140,23 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     await closeHttp(http);
     throw err;
   }
+  // The limit starts now, once the server is up, so a failed start never arms it.
+  if (options.timeoutMs !== undefined) idle.raise(options.timeoutMs);
+  const running = agent;
   return {
     port: bound,
     origin,
     publicUrl: ctx.publicUrl,
     tailscale: config.tailscale,
+    timeoutMs: idle.limitMs,
     socketPath: config.socketPath,
     async close() {
       // Order matters: the mapping goes first, then the lock, then the socket. A replacement can
       // only start once the socket is gone, and it must not see this server's mapping.
+      idle.stop();
       await serve?.stop();
       await lock.release();
-      await agent.close();
+      await running.close();
       await closeHttp(http);
     },
   };
@@ -144,6 +173,57 @@ export function originOf(
   if (tailnet) return `https://${tailnet}${port === 443 ? "" : `:${port}`}`;
   if (publicUrl) return publicUrl;
   return `http://127.0.0.1:${port}`;
+}
+
+// Listens on the port that the settings name, and returns the port it got. A range takes its first
+// free port, skipping any that tailscale serves. An explicit port must be free, and a port that
+// tailscale serves is refused rather than replaced. Port 0 takes any free port: with tailscale one
+// that tailscale does not serve, otherwise the system's choice.
+async function listenPort(
+  server: Server,
+  config: Settings,
+  used: Map<number, string>,
+  tailnet: string | undefined,
+): Promise<number> {
+  if (config.portRange) {
+    const { from, to } = config.portRange;
+    for (let port = from; port <= to; port++) {
+      if (used.has(port)) continue;
+      if (await tryListen(server, port)) return port;
+    }
+    const skipped = config.tailscale ? ", skipping the ports that tailscale serves" : "";
+    throw new Error(
+      `no free port from ${from} to ${to}${skipped}. Try a wider range, or --port auto ` +
+        "for any free port.",
+    );
+  }
+  let port = config.port;
+  if (port === 0 && config.tailscale) port = await freePort(used);
+  const other = used.get(port);
+  if (other !== undefined) {
+    throw new Error(
+      `Tailscale already serves port ${port} on https://${tailnet}:${port} for ${other}. ` +
+        "Not replacing it. Use another --port, or --port auto. Look at the mappings with: " +
+        "tailscale serve status",
+    );
+  }
+  try {
+    await listenLoopback(server, port);
+  } catch (err) {
+    throw inUseError(err, port);
+  }
+  return (server.address() as AddressInfo).port;
+}
+
+// Tries one port of a range. False when another process has it; other errors are thrown.
+async function tryListen(server: Server, port: number): Promise<boolean> {
+  try {
+    await listenLoopback(server, port);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") return false;
+    throw err;
+  }
 }
 
 // A loopback port that tailscale does not already use. The port is free when it was checked.
@@ -264,24 +344,30 @@ async function stopChild(
   await clearServeRecord(stateDir);
 }
 
+// Rejects with the system's error, so the caller can tell a busy port from another failure.
+// Each attempt removes the listener it did not use, so a range of busy ports adds none that stay.
 function listenLoopback(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const failed = (err: NodeJS.ErrnoException) => {
-      reject(
-        err.code === "EADDRINUSE"
-          ? new Error(
-              `port ${port} is already in use. Choose another with --port <n>, or --port auto ` +
-                "for any free port.",
-            )
-          : err,
-      );
-    };
-    server.once("error", failed);
-    server.listen(port, "127.0.0.1", () => {
-      server.off("error", failed);
+    const onListening = () => {
+      server.off("error", onError);
       resolve();
-    });
+    };
+    const onError = (err: Error) => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    server.once("listening", onListening);
+    server.once("error", onError);
+    server.listen(port, "127.0.0.1");
   });
+}
+
+function inUseError(err: unknown, port: number): unknown {
+  if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") return err;
+  return new Error(
+    `port ${port} is already in use. Choose another with --port <n>, a range such as ` +
+      "--port 8787-8800, or --port auto for any free port.",
+  );
 }
 
 function closeHttp(server: Server): Promise<void> {
