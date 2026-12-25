@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { createServer, type Server } from "node:net";
-import { cli, fakeTailscale, sandbox } from "./support.js";
+import { startServer } from "../node/server.js";
+import { cli, delay, fakeTailscale, sandbox } from "./support.js";
 
 // A port that nothing listens on right now, and the two after it should be free too.
 async function freePort(): Promise<number> {
@@ -139,5 +140,32 @@ test("with --tailscale, a range skips the ports that tailscale already serves", 
     assert.doesNotMatch(calls, new RegExp(`serve --https=${base} `));
   } finally {
     await cli(["stop"], env);
+  }
+});
+
+test("a range whose first ports are busy adds no listener that stays, so no leak warning", async () => {
+  const box = await sandbox();
+  const base = await freePort();
+  const busy: Server[] = [];
+  for (let i = 0; i < 11; i++) busy.push(await occupy(base + i));
+  const warnings: string[] = [];
+  const onWarning = (warning: Error) => warnings.push(warning.name);
+  process.on("warning", onWarning);
+  try {
+    const server = await startServer({
+      ...box.config,
+      port: 0,
+      portRange: { from: base, to: base + 11 },
+    });
+    try {
+      assert.equal(server.port, base + 11);
+    } finally {
+      await server.close();
+    }
+    await delay(50); // warnings are emitted on the next tick
+    assert.deepEqual(warnings, []);
+  } finally {
+    process.off("warning", onWarning);
+    for (const server of busy) await release(server);
   }
 });

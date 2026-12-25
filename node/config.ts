@@ -20,15 +20,19 @@ export interface Settings {
   portRange?: PortRange; // when set, the first free port in it is taken, and port is 0
   publicUrl: string | undefined; // the address links use, as given; the Host check accepts its host
   tailscale: boolean; // the server runs `tailscale serve` for itself, on this computer's tailnet name
+  implicit?: boolean; // started by a command that gave no server flags; a flagged command may replace it
 }
 
 // The settings a command asked for. An omitted flag is undefined, and it accepts whatever runs.
 // timeoutMs is not a setting: a running server is never refused for it, and it only ever lengthens.
+// implicit is set by a command with no server flags (read, reply, ack, show, pending, wait <id>). It
+// starts the server on the default port, or else the first free port above it.
 export interface Requested {
   port?: PortSpec;
   publicUrl?: string;
   tailscale?: boolean;
   timeoutMs?: number;
+  implicit?: boolean;
 }
 
 // Where a server keeps its state. The agent socket is inside it, so one folder has one server.
@@ -47,12 +51,14 @@ export function pathsFrom(env: Record<string, string | undefined>): Paths {
 
 // The settings a server starts with when the command gave none of them.
 export function defaultsFor(requested: Requested): Settings {
-  const { port = DEFAULT_PORT } = requested;
+  const implicit = requested.implicit === true;
+  const port = requested.port ?? (implicit ? { from: DEFAULT_PORT, to: 65535 } : DEFAULT_PORT);
   return {
     port: typeof port === "number" ? port : 0,
     portRange: typeof port === "object" ? port : undefined,
     publicUrl: requested.publicUrl,
     tailscale: requested.tailscale ?? false,
+    implicit,
   };
 }
 

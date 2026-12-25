@@ -92,6 +92,7 @@ test("a server stops after no activity, and a blocked wait says so and exits 3",
     const { id } = parseOpen((await cli(["open", box.htmlFile], box.env)).stdout);
     const waiter = startCli(["wait", id], box.env);
     await signal.stopped;
+    const port = server.port;
     await close();
 
     const run = await waiter.done;
@@ -100,7 +101,7 @@ test("a server stops after no activity, and a blocked wait says so and exits 3",
       run.stderr,
       /the nitpick server timed out: it shut down after 2s with no activity/,
     );
-    assert.match(run.stderr, /Run the command again to start a new server/);
+    assert.match(run.stderr, new RegExp(`Run the command again with --port ${port} `));
 
     // The data is kept: the next command starts a new server, which finds the session.
     const again = await cli(["publish", id, box.htmlFile], box.env);
@@ -199,4 +200,57 @@ test("a timed-out server removes its tailscale mapping", async () => {
   );
   const pid = Number(readFileSync(fake.pidFile, "utf8"));
   assert.equal(isAlive(pid), false, "the serve process ends with the timed-out server");
+});
+
+test("once the limit passes, a server refuses commands, and a command waits for it to close", async () => {
+  const box = await sandbox();
+  const server = await startServer(box.config, { timeoutMs: 300 });
+  let closed = false;
+  try {
+    await delay(700);
+    // Expired but not yet closed: every command is refused, and the refusal says why.
+    const refused = await request(box.config.socketPath, { cmd: "status" });
+    assert.equal(refused.timedOut, true);
+    const refusedRead = await request(box.config.socketPath, { cmd: "pending" });
+    assert.equal(refusedRead.timedOut, true);
+
+    // A command does not fail on it: it waits until the socket is gone, then starts a new server.
+    const starting = startCli(["open", box.htmlFile], box.env);
+    await delay(400);
+    await server.close();
+    closed = true;
+    const run = await starting.done;
+    assert.equal(run.code, 0, run.stderr);
+    assert.match(run.stderr, /started the server in the background/);
+    assert.match(run.stdout, /Published "Board" as session/);
+  } finally {
+    if (!closed) await server.close();
+  }
+});
+
+test("a picture saved from a drawing is activity, so it keeps the server running", async () => {
+  const box = await sandbox();
+  const signal = stopSignal();
+  const server = await startServer(box.config, { timeoutMs: 1000, onStop: signal.onStop });
+  try {
+    const { token } = parseOpen((await cli(["open", box.htmlFile], box.env)).stdout);
+    const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const png = Buffer.concat([signature, Buffer.from("drawing")]).toString("base64");
+    for (let i = 0; i < 6; i++) {
+      const saved = await http(
+        server.port,
+        "POST",
+        `/s/${token}/nitpick/pictures`,
+        JSON.stringify({ png }),
+        {
+          "Content-Type": "application/json",
+        },
+      );
+      assert.equal(saved.status, 201, saved.body);
+      await delay(300);
+    }
+    assert.equal(signal.ended(), false, "saving pictures keeps the server running");
+  } finally {
+    await server.close();
+  }
 });

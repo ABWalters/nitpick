@@ -7,7 +7,7 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import type { Config, Settings } from "./config.js";
+import { flagsOf, type Config, type Settings } from "./config.js";
 import { startAgentSocket, type AgentSocket } from "./agent.js";
 import { formatDuration } from "./duration.js";
 import { createHandler } from "./http.js";
@@ -47,14 +47,17 @@ export interface ServerOptions {
   // the idle timeout passing.
   onStop?: () => void;
   timeoutMs?: number; // stop after this long with no activity; without it, run until stopped
+  implicit?: boolean; // started by a command that gave no server flags
 }
 
-// What a `wait` that the server ends for its timeout is told. The command prints it.
-export function timedOutMessage(limit: string): string {
+// What a `wait` that the server ends for its timeout is told. `restart` is the exact flags of the
+// server that ended, with its real port, so the same links come back. A port picked by a range or
+// by auto could differ on the next start, and the unsent drafts in the browser would be orphaned.
+export function timedOutMessage(limit: string, restart: string): string {
   return (
     `the nitpick server timed out: it shut down after ${limit} with no activity (its --timeout). ` +
-    "Its pages and rounds are kept. Run the command again to start a new server. Pass the same " +
-    "--port, --public-url or --tailscale to keep the same link, and --timeout for a new limit."
+    "Its pages and rounds are kept. Run the command again with " +
+    `${restart} to keep the same links, and add --timeout for a new limit.`
   );
 }
 
@@ -106,7 +109,12 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     const limit = formatDuration(idle.limitMs ?? 0);
     warn(`no activity for ${limit}, so the server stops. Its pages and rounds are kept.`);
     void (async () => {
-      await agent?.endWaits(timedOutMessage(limit));
+      const restart = flagsOf({
+        port: bound,
+        publicUrl: config.publicUrl,
+        tailscale: config.tailscale,
+      });
+      await agent?.endWaits(timedOutMessage(limit, restart));
       stop();
     })();
   });
@@ -119,6 +127,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     port: bound,
     publicUrl: config.publicUrl,
     tailscale: config.tailscale,
+    implicit: options.implicit === true,
   };
   http.on("request", createHandler(ctx, allowedHosts(origin), script));
 
@@ -336,13 +345,20 @@ async function stopChild(
 }
 
 // Rejects with the system's error, so the caller can tell a busy port from another failure.
+// Each attempt removes the listener it did not use, so a range of busy ports adds none that stay.
 function listenLoopback(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      server.off("error", reject);
+    const onListening = () => {
+      server.off("error", onError);
       resolve();
-    });
+    };
+    const onError = (err: Error) => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    server.once("listening", onListening);
+    server.once("error", onError);
+    server.listen(port, "127.0.0.1");
   });
 }
 

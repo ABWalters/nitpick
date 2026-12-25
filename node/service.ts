@@ -19,6 +19,7 @@ export interface Context {
   store: Store;
   hub: Hub;
   idle: IdleTimer; // the --timeout clock: activity restarts it
+  implicit: boolean; // started by a command with no server flags, so a flagged command may replace it
 
   origin: string; // public origin, with no path
   stop: () => void; // asks the server to shut down, for `nitpick stop`

@@ -9,6 +9,7 @@ export class IdleTimer {
   #lastActivity = Date.now();
   #timer: NodeJS.Timeout | undefined;
   #done = false;
+  #expired = false;
   readonly #onExpire: () => void;
 
   constructor(onExpire: () => void) {
@@ -17,6 +18,11 @@ export class IdleTimer {
 
   get limitMs(): number | undefined {
     return this.#limitMs;
+  }
+
+  // True from the moment the limit passes. The server then refuses every command, while it closes.
+  get expired(): boolean {
+    return this.#expired;
   }
 
   touch(): void {
@@ -45,6 +51,7 @@ export class IdleTimer {
     const remaining = this.#lastActivity + this.#limitMs - Date.now();
     if (remaining <= 0) {
       this.stop();
+      this.#expired = true;
       this.#onExpire();
       return;
     }

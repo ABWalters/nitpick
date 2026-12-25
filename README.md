@@ -69,7 +69,8 @@ links are for this computer only.
 
 **`--timeout`** stops the server when nothing has happened for that long, so a server that nobody
 will use does not stay running. Activity is an agent command (`open`, `publish`, `wait`, `read`,
-`reply`, and the rest), a reviewer loading a page, or a reviewer's Send. The toolbar's background
+`reply`, and the rest), a reviewer loading a page, a drawing's picture being saved, or a reviewer's
+Send. Typing a comment does not count: it stays in the browser until a Send. The toolbar's background
 refresh does not count, and neither does a `wait` that is blocked, so an agent that waits and dies
 does not keep the server alive. `--timeout 24h` lets an agent wait for a day.
 
@@ -106,6 +107,13 @@ keeps its mapping for a while. The next command that starts a server with `--tai
 `tailscale-serve.json` in the state folder, and only when that server is gone and the process still
 runs with the recorded port. Until one of those commands runs, the mapping still answers, and it
 returns errors because its server is gone.
+
+**A command with no server flags** (`read`, `reply`, `ack`, `show`, `pending`, and `wait <id>`) starts
+a server when none runs. That server takes port 8787, or the first free port above it when 8787 is busy.
+It is marked as started without flags. A later command that gives flags the server does not have
+replaces it: the old server stops and the new one starts with those flags, and it keeps the timeout it
+had. Links on the old port stop working, so a reviewer on that page must reopen the link. A flagged
+server is never replaced this way.
 
 A running server keeps its settings. A command that gives no flag uses the running server. A command
 that gives a flag the server does not have is refused, and the message names the server's flags.

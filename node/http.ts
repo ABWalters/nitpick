@@ -102,6 +102,7 @@ async function handle(
   }
   const pictures = PICTURES.exec(url.pathname);
   if (pictures && method === "POST") {
+    ctx.idle.touch(); // a reviewer's drawing is saved; typing alone reaches the server only on a Send
     const bytes = parsePicture(parseJson(await readBody(req, MAX_PICTURE_BODY_BYTES)));
     const file = await savePicture(ctx, pictures[1] ?? "", bytes);
     return json(res, 201, { ok: true, file });

@@ -123,6 +123,15 @@ async function run(
   } catch {
     return reply(socket, { ok: false, error: "the request must be one JSON object" });
   }
+  // Once the limit has passed, the server is closing: it refuses everything, so that no command is
+  // taken by a server that is going away. The callers start a new server once this one is gone.
+  if (ctx.idle.expired) {
+    return reply(socket, {
+      ok: false,
+      timedOut: true,
+      error: "the nitpick server timed out and is shutting down. Run the command again.",
+    });
+  }
   // A command is activity. Status is only the start-up check every command makes, and stop ends the
   // server, so neither counts.
   if (request.cmd !== "status" && request.cmd !== "stop") ctx.idle.touch();
@@ -182,6 +191,7 @@ async function run(
           publicUrl: ctx.publicUrl ?? null,
           tailscale: ctx.tailscale,
           timeoutMs: ctx.idle.limitMs ?? null,
+          implicit: ctx.implicit,
         });
       case "link": {
         const url = linkTo(ctx, text(request, "id"));

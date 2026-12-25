@@ -46,11 +46,26 @@ const OLD_SERVER = (socketPath: string) =>
 // Makes sure a server answers with the settings the command asked for, starting one if needed.
 // A --timeout is then handed over: the server keeps the longest one it is given.
 export async function ensureServer(paths: Paths, requested: Requested): Promise<Running> {
-  const running = await ensureRunning(paths, requested);
-  if (requested.timeoutMs === undefined) return running;
-  const reply = await request(paths.socketPath, { cmd: "timeout", ms: requested.timeoutMs });
-  if (reply.ok !== true) throw new Error(String(reply.error ?? "the server refused the timeout"));
-  return { ...running, timeoutMs: Number(reply.timeoutMs) };
+  for (;;) {
+    const running = await ensureRunning(paths, requested);
+    if (requested.timeoutMs === undefined) return running;
+    const reply = await request(paths.socketPath, {
+      cmd: "timeout",
+      ms: requested.timeoutMs,
+    }).catch((err) => (err instanceof ServerNotRunning ? undefined : Promise.reject(err)));
+    // A server that timed out between the two calls is closing: look again, which starts a new one.
+    if (reply === undefined || reply.timedOut === true) {
+      await sleep(POLL_MS);
+      continue;
+    }
+    if (reply.ok !== true) throw new Error(String(reply.error ?? "the server refused the timeout"));
+    return { ...running, timeoutMs: Number(reply.timeoutMs) };
+  }
+}
+
+// Asks the server to keep the longest of its limits: this one is raised to ms if longer.
+async function raiseTimeout(paths: Paths, ms: number): Promise<void> {
+  await request(paths.socketPath, { cmd: "timeout", ms });
 }
 
 async function ensureRunning(paths: Paths, requested: Requested): Promise<Running> {
@@ -61,11 +76,14 @@ async function ensureRunning(paths: Paths, requested: Requested): Promise<Runnin
       const running = statusOf(seen, paths);
       if (compareVersions(running.version, VERSION) >= 0) {
         const problem = conflictWith(requested, running);
-        if (problem) throw new Error(problem);
-        if (compareVersions(running.version, VERSION) > 0) {
-          warn(`the running server is version ${running.version}, newer than ${VERSION}.`);
+        // A server that a command without server flags started is replaced under the start lock.
+        if (problem && !running.implicit) throw new Error(problem);
+        if (!problem) {
+          if (compareVersions(running.version, VERSION) > 0) {
+            warn(`the running server is version ${running.version}, newer than ${VERSION}.`);
+          }
+          return running;
         }
-        return running;
       }
     }
     if (seen !== UNKNOWN) {
@@ -96,25 +114,38 @@ async function startUnderLock(paths: Paths, requested: Requested): Promise<Runni
   const running = statusOf(seen, paths);
   if (compareVersions(running.version, VERSION) >= 0) {
     const problem = conflictWith(requested, running);
-    if (problem) throw new Error(problem);
-    return running; // a current server started while this command waited
+    if (!problem) return running; // a current server started while this command waited
+    if (!running.implicit) throw new Error(problem);
+    warn("replacing the server that a command without server flags started, with the flags given.");
+    return replaceWith(paths, running, defaultsFor(requested));
   }
-  // An older server is replaced with its own port, unless the command asked for another one. A range
-  // keeps the old port when the old port is in it.
+  warn(`the server was version ${running.version}; restarting it as ${VERSION}.`);
+  return replaceWith(paths, running, olderReplacement(requested, running));
+}
+
+// Stops the running server and starts settings in its place, keeping the limit it had.
+async function replaceWith(paths: Paths, running: Running, settings: Settings): Promise<Running> {
+  await stopRunning(paths);
+  const started = await launch(paths, settings);
+  if (running.timeoutMs !== undefined) await raiseTimeout(paths, running.timeoutMs);
+  return { ...started, timeoutMs: running.timeoutMs };
+}
+
+// An older server is replaced with its own port, unless the command asked for another one. A range
+// keeps the old port when the old port is in it.
+function olderReplacement(requested: Requested, running: Running): Settings {
   const asked = requested.port;
   const keep =
     asked === undefined ||
     asked === "auto" ||
     (typeof asked === "object" && inRange(running.port, asked));
-  const settings: Settings = {
+  return {
     port: keep ? running.port : typeof asked === "number" ? asked : 0,
     portRange: !keep && typeof asked === "object" ? asked : undefined,
     publicUrl: requested.publicUrl ?? running.publicUrl,
     tailscale: (requested.tailscale ?? false) || running.tailscale,
+    implicit: requested.implicit === true,
   };
-  warn(`the server was version ${running.version}; restarting it as ${VERSION}.`);
-  await stopRunning(paths);
-  return launch(paths, settings);
 }
 
 function inRange(port: number, range: PortRange): boolean {
@@ -153,8 +184,11 @@ export function conflictWith(requested: Requested, running: Settings): string | 
 export async function stopRunning(paths: Paths): Promise<boolean> {
   const reply = await probe(paths.socketPath);
   if (!reply) return false;
-  statusOf(reply, paths);
-  await request(paths.socketPath, { cmd: "stop" }).catch(() => undefined);
+  // A server that timed out is already closing; there is nothing to ask it.
+  if (reply.timedOut !== true) {
+    statusOf(reply, paths);
+    await request(paths.socketPath, { cmd: "stop" }).catch(() => undefined);
+  }
   const deadline = Date.now() + STEP_MS;
   while (Date.now() < deadline) {
     // An error here means the socket is closing, so the server is still going down.
@@ -183,9 +217,12 @@ export async function probe(socketPath: string): Promise<Reply | undefined> {
   }
 }
 
+// A server that timed out is closing, so it is not a server that can be used: it reads as unknown
+// until its socket is gone, and then the caller starts a new one.
 async function observe(socketPath: string): Promise<Reply | undefined | typeof UNKNOWN> {
   try {
-    return await probe(socketPath);
+    const reply = await probe(socketPath);
+    return reply?.timedOut === true ? UNKNOWN : reply;
   } catch {
     return UNKNOWN;
   }
@@ -206,6 +243,8 @@ function statusOf(reply: Reply, paths: Paths): Running {
     port: reply.port as number,
     publicUrl: typeof reply.publicUrl === "string" ? reply.publicUrl : undefined,
     tailscale: reply.tailscale as boolean,
+    timeoutMs: typeof reply.timeoutMs === "number" ? reply.timeoutMs : undefined,
+    implicit: reply.implicit === true,
   };
 }
 
@@ -223,6 +262,7 @@ async function launch(paths: Paths, settings: Settings): Promise<Running> {
       ? "auto"
       : String(settings.port);
   const args = [SERVE_SCRIPT, "serve", "--port", port];
+  if (settings.implicit) args.push("--implicit");
   if (settings.publicUrl) args.push("--public-url", settings.publicUrl);
   if (settings.tailscale) args.push("--tailscale");
   const child = spawn(process.execPath, args, {

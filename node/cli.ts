@@ -76,6 +76,7 @@ interface Parsed {
   publicUrl?: string;
   tailscale: boolean;
   timeoutMs?: number;
+  implicit: boolean;
 }
 
 class UsageError extends Error {}
@@ -90,6 +91,9 @@ async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   try {
     const args = parse(rest);
+    if (args.implicit && command !== "serve") {
+      throw new UsageError("--implicit is set by nitpick itself, for serve only");
+    }
     if (usesFlags(args) && !FLAG_COMMANDS.has(command ?? "")) {
       throw new UsageError(
         `the server flags are for open, publish, wait and serve, not ${command}`,
@@ -138,11 +142,13 @@ function parse(args: string[]): Parsed {
     folders: [],
     resolve: false,
     tailscale: false,
+    implicit: false,
   };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
     if (arg === "--resolve") parsed.resolve = true;
     else if (arg === "--tailscale") parsed.tailscale = true;
+    else if (arg === "--implicit") parsed.implicit = true;
     else if (VALUE_OPTIONS.includes(arg)) {
       const value = args[++i];
       if (value === undefined || value === "") throw new UsageError(`${arg} needs a value`);
@@ -162,6 +168,12 @@ function parse(args: string[]): Parsed {
     );
   }
   return parsed;
+}
+
+// Whether the command names a port, a public address or tailscale. A timeout alone does not count,
+// since it does not choose where the server listens.
+function hasLinkFlags(args: Parsed): boolean {
+  return args.port !== undefined || args.publicUrl !== undefined || args.tailscale;
 }
 
 function usesFlags(args: Parsed): boolean {
@@ -190,7 +202,11 @@ async function serve(args: Parsed): Promise<number> {
   process.once("SIGINT", shutDown);
   process.once("SIGTERM", shutDown);
   const config = { ...pathsFrom(process.env), ...defaultsFor(requestedOf(args)) };
-  const server = await startServer(config, { onStop: shutDown, timeoutMs: args.timeoutMs });
+  const server = await startServer(config, {
+    onStop: shutDown,
+    timeoutMs: args.timeoutMs,
+    implicit: args.implicit,
+  });
   console.log(`nitpick: version ${VERSION}, pages at ${server.origin} (port ${server.port})`);
   console.log(`nitpick: agent socket ${server.socketPath}`);
   if (server.timeoutMs !== undefined) {
@@ -265,7 +281,8 @@ async function waitCommand(args: Parsed): Promise<number> {
       throw new UsageError("--asset and --assets are for a page file, not a session id");
     }
     const paths = pathsFrom(process.env);
-    await ensureServer(paths, requestedOf(args));
+    // A wait with no server flags is link-less, like read: it starts the server implicitly.
+    await ensureServer(paths, { ...requestedOf(args), implicit: !hasLinkFlags(args) });
     return await waitFor(paths, target);
   }
   return await waitForFile(target, args);
@@ -453,7 +470,7 @@ async function pending(): Promise<number> {
 // Sends one command, with no flags asked for: a running server is used as it is.
 async function call(body: Record<string, unknown>): Promise<Reply> {
   const paths = pathsFrom(process.env);
-  await ensureServer(paths, {});
+  await ensureServer(paths, { implicit: true });
   return send(paths, body);
 }
 
