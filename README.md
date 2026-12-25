@@ -314,7 +314,7 @@ document.addEventListener("nitpick-reveal", (event) => showSlideAround(event.tar
 ```
 
 - `anchors`: capture and resolve an element (`captureElement`, `resolveElement`), list the parts
-  a pick can name in document order for keyboard picking (`listTargets`), a selected text quote
+  a pick can name in document order for keyboard picking (`listTargets`, narrowed by an optional `candidates` selector), a selected text quote
   (`captureText`, `resolveText`) and the heading path above a node (`contextOf`).
 
 Hosts can change two defaults, through an options object as the last argument of each function:
