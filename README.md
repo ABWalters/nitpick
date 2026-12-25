@@ -293,11 +293,21 @@ const text = formatComments([
   `formatComments(comments)`. The formatter writes one numbered item per comment: its kind, its
   target and its body. It has no DOM and no Node imports.
   `resolveText(quote, root)` returns `{ status: "available", range, match }`, or `"missing"` or
-  `"ambiguous"`. `match` is `"exact"` when the text around the quote is unchanged, and `"moved"` when it
-  changed but one place still fits clearly best. A tie or a weak match is never guessed. It searches
-  visible text first, then hidden text, and marks a hidden result with `hidden: true`.
-  `reveal(range)` (or `reveal(element)`) opens the `<details>` around the target and fires a bubbling
-  `nitpick-reveal` event on it, so a page can show the slide or tab it is in:
+  `"ambiguous"`. It searches shown and hidden text, and marks a hidden result with `hidden: true`. It
+  does not rank places: two places that pass these rules are `"ambiguous"`.
+
+- While the stored heading is on the page, only places under it count.
+- `"exact"`: the text around the quote and the heading are unchanged. A shown copy wins over a
+  hidden one.
+- `"moved"`: one side of the context is unchanged and most of the other survives, or the heading was
+  renamed and both sides are unchanged.
+- A hidden place also needs some of the context inside its own hidden element.
+
+After the original is deleted, a near-identical passage under the same heading (or on a page with no
+headings) can still be reported as `"moved"`.
+
+`reveal(range)` (or `reveal(element)`) opens the `<details>` around the target and fires a bubbling
+`nitpick-reveal` event on it, so a page can show the slide or tab it is in:
 
 ```js
 document.addEventListener("nitpick-reveal", (event) => showSlideAround(event.target));

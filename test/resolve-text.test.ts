@@ -50,49 +50,101 @@ describe("resolveText and reveal", () => {
     assert.deepEqual(await resolve(html), at("exact", "shown", "a"));
     const short = { exact: QUOTE, prefix: BEFORE.slice(-32), suffix: AFTER.slice(0, 32) };
     assert.deepEqual(await resolve(html, short), at("exact", "shown", "a"));
-    const edited = block("a", para("Since June, ")) + block("b", OTHER);
+    const edited = block("a", para("Since June ships in spring, and ")) + block("b", OTHER);
     assert.deepEqual(await resolve(edited, short), at("moved", "shown", "a"));
   });
 
-  test("an edit beside the quote is followed, and reported as moved", async () => {
-    const html = block("b", OTHER) + block("a", para(BEFORE.replace("spring", "autumn")));
+  test("an edit on one side is moved; an edit on both sides, or gone context, is missing", async () => {
+    const edited = BEFORE.replace("spring", "autumn");
+    const html = block("b", OTHER) + block("a", para(edited));
     assert.deepEqual(await resolve(html), at("moved", "shown", "a"));
-  });
-
-  test("context that is gone is missing, and two equally close places are ambiguous", async () => {
+    assert.equal(
+      await resolve(block("a", para(edited, AFTER.replace("another", "a new")))),
+      "missing",
+    );
     assert.equal(await resolve(block("b", OTHER)), "missing");
-    const twins = para(BEFORE, " in print.") + para(BEFORE, " on screen.");
-    assert.equal(await resolve(twins), "ambiguous");
+    assert.equal(await resolve(block("a", para(BEFORE, " in print."))), "missing");
+  });
+
+  test("two places that both fit are ambiguous", async () => {
     assert.equal(await resolve(para() + para()), "ambiguous");
+    const twins = para(BEFORE.replace("first", "next")) + para(BEFORE.replace("spring", "May"));
+    assert.equal(await resolve(twins), "ambiguous");
   });
 
-  test("the heading tells two unchanged copies apart", async () => {
-    const html = `<h2>Print</h2>${block("a", para())}<h2>Web</h2>${block("b", para())}`;
-    assert.deepEqual(await resolve(html, { ...stored, context: "Web" }), at("exact", "shown", "b"));
+  const card = (name: string, words = QUOTE) =>
+    `<h3>${name}</h3><p>This plan promises that ${words} for all of its readers.</p>`;
+  const cardQuote = {
+    exact: QUOTE,
+    prefix: "This plan promises that ",
+    suffix: " for all of its readers.",
+    context: "Alpha",
+  };
+
+  test("a template card elsewhere is not taken while the stored heading exists", async () => {
+    // The original card's quoted words were edited, or its text deleted.
+    for (const html of [
+      card("Alpha", "no export changes") + card("Beta"),
+      "<h3>Alpha</h3>" + card("Beta"),
+    ]) {
+      assert.equal(await resolve(html, cardQuote), "missing");
+    }
   });
 
-  test("hidden slides are searched, each as if it showed instead of the others", async () => {
-    const slide = (id: string, title: string, body: string, attributes = "hidden") =>
-      block(id, `<h2>${title}</h2><p>${body}</p>`, attributes);
-    // Taken while slide b showed, so the context runs into the menu and the footer.
-    const quote = { exact: QUOTE, prefix: "Menu Layout: ", suffix: " Footer of the deck" };
-    const html =
-      "<nav>Menu </nav>" +
-      slide("a", "Intro", "Welcome to the talk about files.", "") +
-      slide("b", "", `Layout: ${QUOTE}`) +
-      slide("c", "End", "Thank you for listening today.") +
-      "<footer> Footer of the deck</footer>";
-    assert.deepEqual(await resolve(html, quote), at("exact", "hidden", "b"));
+  test("a lone copy under another heading needs both sides intact, and is moved", async () => {
+    const renamed = block("a", card("Gamma"));
+    assert.deepEqual(await resolve(renamed, cardQuote), at("moved", "shown", "a"));
+    const changed = renamed.replace("all of its", "most of its");
+    assert.equal(await resolve(changed, cardQuote), "missing");
   });
 
-  test("unchanged hidden text wins over a visible near match; visible wins a true copy", async () => {
-    const near = block("b", para(BEFORE, " in the preview."));
-    const html = block("a", para(), 'style="display:none"') + near;
+  test("hidden text is found, but a bare hidden copy is not", async () => {
+    const html = block("a", para(), 'style="display:none"') + block("b", OTHER);
     assert.deepEqual(await resolve(html), at("exact", "hidden", "a"));
     assert.deepEqual(
       await resolve(block("a", para(), "hidden") + block("c", para())),
       at("exact", "shown", "c"),
     );
+    // A template that holds the words only, where the removed original was.
+    const template = `<p>${BEFORE}</p><div hidden>${QUOTE}</div><p>${AFTER}</p>`;
+    assert.equal(await resolve(template), "missing");
+  });
+
+  test("an edited hidden original and a shown sibling tab are not guessed between", async () => {
+    const hidden = block("a", para(BEFORE.replace("spring", "autumn")), "hidden");
+    assert.deepEqual(await resolve(hidden), at("moved", "hidden", "a"));
+    assert.equal(
+      await resolve(hidden + block("b", para(BEFORE.replace("first", "next")))),
+      "ambiguous",
+    );
+    const other = para(BEFORE.replace("spring", "May"));
+    assert.equal(await resolve(block("a", para(), "hidden") + other), "ambiguous");
+  });
+
+  test("large pages resolve quickly", async () => {
+    const sections = (attributes: string, count: number) =>
+      Array.from(
+        { length: count },
+        (_, i) => `<section><h2>Part ${i}</h2><div ${attributes}>${para()}</div></section>`,
+      ).join("");
+    const page = await browser.newPage();
+    try {
+      await page.addScriptTag({ content: script });
+      for (const html of [sections("", 1000), sections("hidden", 300)]) {
+        const took = await page.evaluate(
+          ([body, quote]) => {
+            document.body.innerHTML = body as string;
+            const began = performance.now();
+            window.Anchors!.resolveText(quote as never, document.body);
+            return performance.now() - began;
+          },
+          [html, { ...stored, context: "Part 150" }] as const,
+        );
+        assert.ok(took < 250, `took ${took} ms`);
+      }
+    } finally {
+      await page.close();
+    }
   });
 
   test("reveal opens the details around a target and tells the page", async () => {
