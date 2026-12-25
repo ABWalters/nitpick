@@ -2,7 +2,6 @@
 // "anchors" entries, so these tests exercise the public API the way another host would.
 // Needs Chromium: set NITPICK_CHROMIUM to a binary, or run `pnpm exec playwright install chromium`.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -33,7 +32,7 @@ describe("notes demo", () => {
   let outDir: string;
 
   before(async () => {
-    const base = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir();
+    const base = tmpdir();
     outDir = await mkdtemp(join(base, "notes-demo-"));
     await build({
       configFile: join(DEMO, "vite.config.ts"),

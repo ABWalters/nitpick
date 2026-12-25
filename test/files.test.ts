@@ -1,6 +1,7 @@
 // Which files a page publishes, and where the injected script goes. Checked on the command side.
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { injectScript } from "../node/page.js";
@@ -9,7 +10,7 @@ import { gatherFiles } from "../node/files.js";
 const TAG = { session: "abc123", revision: 1, base: "/s/tok/" };
 
 async function pageFolder(): Promise<string> {
-  const dir = await mkdtemp("/tmp/opencode/nitpick-files-");
+  const dir = await mkdtemp(join(tmpdir(), "nitpick-files-"));
   await mkdir(join(dir, "site"), { recursive: true });
   await writeFile(join(dir, "site", "index.html"), "<p>hi</p>");
   await writeFile(join(dir, "site", ".env"), "TOKEN=secret");
