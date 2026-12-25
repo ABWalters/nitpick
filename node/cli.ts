@@ -9,9 +9,10 @@ import {
   defaultsFor,
   flagsOf,
   publicUrlOf,
-  parsePort,
+  parsePortSpec,
   pathsFrom,
   type Paths,
+  type PortSpec,
   type Requested,
 } from "./config.js";
 import { gatherFiles, type WireFile } from "./files.js";
@@ -38,8 +39,11 @@ const USAGE = `usage:
   nitpick stop                                 stop the background server
 
 server flags (open, publish, wait, serve):
-  --port <n|auto>  loopback port of the page server; auto picks a free one (default 8787).
-                   With --tailscale, the same number is the tailnet HTTPS port.
+  --port <n|from-to|auto>
+                   loopback port of the page server (default 8787). A range such as 8787-8800
+                   takes its first free port, both ends included. auto picks any free one.
+                   With --tailscale, the same number is the tailnet HTTPS port, and a range
+                   skips the ports that tailscale already serves.
   --public-url <https://origin>
                    the address that links use, as given, such as https://box.example.test or
                    http://box.local:8787. Without --tailscale, your own proxy must serve that
@@ -68,7 +72,7 @@ interface Parsed {
   folders: string[];
   resolve: boolean;
   seen?: string;
-  port?: number | "auto";
+  port?: PortSpec;
   publicUrl?: string;
   tailscale: boolean;
   timeoutMs?: number;
@@ -147,7 +151,7 @@ function parse(args: string[]): Parsed {
       else if (arg === "--seen") parsed.seen = value;
       else if (arg === "--public-url") parsed.publicUrl = publicUrlOf(value);
       else if (arg === "--timeout") parsed.timeoutMs = parseDuration(value);
-      else parsed.port = value === "auto" ? "auto" : parsePort(value);
+      else parsed.port = parsePortSpec(value);
     } else if (arg.startsWith("--") && arg !== "-") {
       throw new UsageError(`unknown option ${arg}\n${USAGE}`);
     } else parsed.positional.push(arg);

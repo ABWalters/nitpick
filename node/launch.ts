@@ -8,7 +8,14 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { request, ServerNotRunning, type Reply } from "./client.js";
-import { defaultsFor, flagsOf, type Paths, type Requested, type Settings } from "./config.js";
+import {
+  defaultsFor,
+  flagsOf,
+  type Paths,
+  type PortRange,
+  type Requested,
+  type Settings,
+} from "./config.js";
 import { takeLock } from "./lock.js";
 import { compareVersions, VERSION } from "./version.js";
 
@@ -92,9 +99,16 @@ async function startUnderLock(paths: Paths, requested: Requested): Promise<Runni
     if (problem) throw new Error(problem);
     return running; // a current server started while this command waited
   }
-  // An older server is replaced with its own settings, unless the command asked for others.
+  // An older server is replaced with its own port, unless the command asked for another one. A range
+  // keeps the old port when the old port is in it.
+  const asked = requested.port;
+  const keep =
+    asked === undefined ||
+    asked === "auto" ||
+    (typeof asked === "object" && inRange(running.port, asked));
   const settings: Settings = {
-    port: requested.port === undefined || requested.port === "auto" ? running.port : requested.port,
+    port: keep ? running.port : typeof asked === "number" ? asked : 0,
+    portRange: !keep && typeof asked === "object" ? asked : undefined,
     publicUrl: requested.publicUrl ?? running.publicUrl,
     tailscale: (requested.tailscale ?? false) || running.tailscale,
   };
@@ -103,13 +117,22 @@ async function startUnderLock(paths: Paths, requested: Requested): Promise<Runni
   return launch(paths, settings);
 }
 
+function inRange(port: number, range: PortRange): boolean {
+  return port >= range.from && port <= range.to;
+}
+
 // The message for a flag that the running server does not have. Undefined when all match.
+// A port range is met by a running port inside it; the port itself is then not compared.
 export function conflictWith(requested: Requested, running: Settings): string | undefined {
   const asked: string[] = [];
   let clash = false;
   if (typeof requested.port === "number") {
     asked.push(`--port ${requested.port}`);
     clash ||= requested.port !== running.port;
+  }
+  if (typeof requested.port === "object") {
+    asked.push(`--port ${requested.port.from}-${requested.port.to}`);
+    clash ||= !inRange(running.port, requested.port);
   }
   if (requested.publicUrl !== undefined) {
     asked.push(`--public-url ${requested.publicUrl}`);
@@ -194,12 +217,12 @@ async function launch(paths: Paths, settings: Settings): Promise<Running> {
   writeSync(log, `--- ${new Date().toISOString()} starting nitpick ${VERSION}\n`);
   // Set once the new process exits or cannot start.
   const exit: { reason?: string } = {};
-  const args = [
-    SERVE_SCRIPT,
-    "serve",
-    "--port",
-    settings.port === 0 ? "auto" : String(settings.port),
-  ];
+  const port = settings.portRange
+    ? `${settings.portRange.from}-${settings.portRange.to}`
+    : settings.port === 0
+      ? "auto"
+      : String(settings.port);
+  const args = [SERVE_SCRIPT, "serve", "--port", port];
   if (settings.publicUrl) args.push("--public-url", settings.publicUrl);
   if (settings.tailscale) args.push("--tailscale");
   const child = spawn(process.execPath, args, {

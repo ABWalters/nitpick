@@ -5,9 +5,19 @@ import { join } from "node:path";
 
 export const DEFAULT_PORT = 8787;
 
+// An inclusive range of loopback ports, such as 8787-8800.
+export interface PortRange {
+  from: number;
+  to: number;
+}
+
+// What --port asks for: a port, a range whose first free port is taken, or any free port.
+export type PortSpec = number | "auto" | PortRange;
+
 // What a server listens on and how its links name it.
 export interface Settings {
   port: number; // loopback port of the page server; 0 picks a free one
+  portRange?: PortRange; // when set, the first free port in it is taken, and port is 0
   publicUrl: string | undefined; // the address links use, as given; the Host check accepts its host
   tailscale: boolean; // the server runs `tailscale serve` for itself, on this computer's tailnet name
 }
@@ -15,7 +25,7 @@ export interface Settings {
 // The settings a command asked for. An omitted flag is undefined, and it accepts whatever runs.
 // timeoutMs is not a setting: a running server is never refused for it, and it only ever lengthens.
 export interface Requested {
-  port?: number | "auto";
+  port?: PortSpec;
   publicUrl?: string;
   tailscale?: boolean;
   timeoutMs?: number;
@@ -37,9 +47,10 @@ export function pathsFrom(env: Record<string, string | undefined>): Paths {
 
 // The settings a server starts with when the command gave none of them.
 export function defaultsFor(requested: Requested): Settings {
+  const { port = DEFAULT_PORT } = requested;
   return {
-    port:
-      requested.port === undefined ? DEFAULT_PORT : requested.port === "auto" ? 0 : requested.port,
+    port: typeof port === "number" ? port : 0,
+    portRange: typeof port === "object" ? port : undefined,
     publicUrl: requested.publicUrl,
     tailscale: requested.tailscale ?? false,
   };
@@ -57,12 +68,22 @@ export function flagsOf(settings: {
   return parts.join(" ");
 }
 
-export function parsePort(value: string): number {
-  const port = Number(value);
-  if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
-    throw new Error("--port must be a port number from 1 to 65535, or auto");
+// A port number, a range of them such as 8787-8800 (lower first, both ends included), or auto.
+export function parsePortSpec(value: string): PortSpec {
+  if (value === "auto") return value;
+  const match = /^(\d+)(?:-(\d+))?$/.exec(value);
+  const from = Number(match?.[1]);
+  const to = match?.[2] === undefined ? from : Number(match[2]);
+  if (!match || !validPort(from) || !validPort(to) || from > to) {
+    throw new Error(
+      "--port must be a port number from 1 to 65535, a range such as 8787-8800, or auto",
+    );
   }
-  return port;
+  return match[2] === undefined ? from : { from, to };
+}
+
+function validPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
 // The address that links use: a full origin such as https://box.example.test or

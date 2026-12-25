@@ -41,7 +41,10 @@ test("a bad port or public address is refused, and a flag on a command without o
   const box = await sandbox();
   const port = await cli(["open", box.htmlFile, "--port", "70000"], box.env);
   assert.equal(port.code, 1);
-  assert.match(port.stderr, /--port must be a port number from 1 to 65535, or auto/);
+  assert.match(
+    port.stderr,
+    /--port must be a port number from 1 to 65535, a range such as 8787-8800, or auto/,
+  );
 
   const bare = await cli(["open", box.htmlFile, "--public-url", "box.local"], box.env);
   assert.equal(bare.code, 1);

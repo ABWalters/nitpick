@@ -32,8 +32,9 @@ You publish the page, wait for a round, read it, reply in each thread and confir
    - `--public-url <https://origin>`: the address used in links, such as `https://pages.example.test`.
      Only for a proxy the user has set up. The proxy must serve that address and forward it to the
      loopback port. Do not combine it with `--tailscale`.
-   - `--port <n>` or `--port auto`: a fixed port, or any free one. The default is 8787. Use `auto`
-     when 8787 is busy.
+   - `--port <n>`, `--port <from>-<to>` or `--port auto`: a fixed port, the first free port in a range
+     (such as `--port 8787-8800`), or any free one. The default is 8787. Use `auto` or a range when
+     8787 is busy.
      A running server keeps its flags. If a command asks for a flag the running server does not have,
      it stops and says so. Then tell the user, and run `nitpick stop` only if the user agrees.
    - `--timeout <duration>`: stops the server after that long with no activity, so it does not run

@@ -57,12 +57,12 @@ From a checkout, run `pnpm run build` first, then `node dist/node/cli.js wait bo
 Every server flag is on the command line. Nothing is saved between runs, and no environment variable
 changes the server.
 
-| Flag                            | Meaning                                                                                                                                                        |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--port <n\|auto>`              | Loopback port of the page server. `auto` picks a free port. Default `8787`. With `--tailscale`, the same number is the tailnet HTTPS port.                     |
-| `--public-url <https://origin>` | The address that links use, as given, such as `https://box.example.test` or `http://box.local:8787`. The Host check accepts its host name. A full origin only. |
-| `--tailscale`                   | Runs `tailscale serve` in the foreground for this server: the same port over HTTPS at this computer's tailnet name. The name comes from tailscale.             |
-| `--timeout <duration>`          | Stops the server after this long with no activity, such as `30m`, `24h` or `7d`. Units `s`, `m`, `h`, `d`; up to `365d`. Default: run until stopped.           |
+| Flag                            | Meaning                                                                                                                                                                                                                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <n\|from-to\|auto>`     | Loopback port of the page server. A range such as `8787-8800` takes its first free port, both ends included. `auto` picks any free port. Default `8787`. With `--tailscale`, the same number is the tailnet HTTPS port, and a range skips the ports tailscale already serves. |
+| `--public-url <https://origin>` | The address that links use, as given, such as `https://box.example.test` or `http://box.local:8787`. The Host check accepts its host name. A full origin only.                                                                                                                |
+| `--tailscale`                   | Runs `tailscale serve` in the foreground for this server: the same port over HTTPS at this computer's tailnet name. The name comes from tailscale.                                                                                                                            |
+| `--timeout <duration>`          | Stops the server after this long with no activity, such as `30m`, `24h` or `7d`. Units `s`, `m`, `h`, `d`; up to `365d`. Default: run until stopped.                                                                                                                          |
 
 Flags are given to `open`, `publish`, `wait` and `serve`. Without `--public-url` or `--tailscale`,
 links are for this computer only.
@@ -79,6 +79,14 @@ flags, a different `--timeout` is not refused. When the timeout passes, the serv
 it removes its `tailscale serve` mapping and keeps its data. A `wait` that is blocked then prints that
 the server timed out, with how to start it again, and exits with code 3. Starting again with the same
 `--port`, `--public-url` or `--tailscale` gives the same links.
+
+**`--port <from>-<to>`** gives the server a range of ports to choose from. It takes the first one that
+is free, so `--port 8787-8800` may serve on 8789 when 8787 and 8788 are busy. If none is free, the
+command fails and names the range. With `--tailscale`, the range also skips the ports that tailscale
+already serves. A range can be given in place of a number on every command that takes `--port`.
+The link carries the port that was taken, so a later command with `--port 8787-8800` finds the same
+server. A running server meets a range only when its port is inside it, and is refused otherwise.
+A single port that is busy is still an error, and it names `auto` and a range as the other ways.
 
 **`--public-url` without `--tailscale`** does not start HTTPS or a proxy. Links use the address as
 given, so your own proxy must serve that address and forward it to `127.0.0.1:<port>`. Use an

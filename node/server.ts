@@ -7,7 +7,7 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import type { Config } from "./config.js";
+import type { Config, Settings } from "./config.js";
 import { startAgentSocket, type AgentSocket } from "./agent.js";
 import { formatDuration } from "./duration.js";
 import { createHandler } from "./http.js";
@@ -89,24 +89,14 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     warn(`ended a tailscale serve on port ${ended} left by a killed server.`);
 
   let tailnet: string | undefined;
-  let port = config.port;
+  let used = new Map<number, string>();
   if (config.tailscale) {
     tailnet = await tailnetName();
-    const used = await servedPorts(tailnet);
-    if (port === 0) port = await freePort(used);
-    const other = used.get(port);
-    if (other !== undefined) {
-      throw new Error(
-        `Tailscale already serves port ${port} on https://${tailnet}:${port} for ${other}. ` +
-          "Not replacing it. Use another --port, or --port auto. Look at the mappings with: " +
-          "tailscale serve status",
-      );
-    }
+    used = await servedPorts(tailnet);
   }
 
   const http = createHttpServer();
-  await listenLoopback(http, port);
-  const bound = (http.address() as AddressInfo).port;
+  const bound = await listenPort(http, config, used, tailnet);
   const origin = originOf(config.publicUrl, bound, tailnet);
   const stop = options.onStop ?? (() => {});
   let agent: AgentSocket | undefined;
@@ -174,6 +164,57 @@ export function originOf(
   if (tailnet) return `https://${tailnet}${port === 443 ? "" : `:${port}`}`;
   if (publicUrl) return publicUrl;
   return `http://127.0.0.1:${port}`;
+}
+
+// Listens on the port that the settings name, and returns the port it got. A range takes its first
+// free port, skipping any that tailscale serves. An explicit port must be free, and a port that
+// tailscale serves is refused rather than replaced. Port 0 takes any free port: with tailscale one
+// that tailscale does not serve, otherwise the system's choice.
+async function listenPort(
+  server: Server,
+  config: Settings,
+  used: Map<number, string>,
+  tailnet: string | undefined,
+): Promise<number> {
+  if (config.portRange) {
+    const { from, to } = config.portRange;
+    for (let port = from; port <= to; port++) {
+      if (used.has(port)) continue;
+      if (await tryListen(server, port)) return port;
+    }
+    const skipped = config.tailscale ? ", skipping the ports that tailscale serves" : "";
+    throw new Error(
+      `no free port from ${from} to ${to}${skipped}. Try a wider range, or --port auto ` +
+        "for any free port.",
+    );
+  }
+  let port = config.port;
+  if (port === 0 && config.tailscale) port = await freePort(used);
+  const other = used.get(port);
+  if (other !== undefined) {
+    throw new Error(
+      `Tailscale already serves port ${port} on https://${tailnet}:${port} for ${other}. ` +
+        "Not replacing it. Use another --port, or --port auto. Look at the mappings with: " +
+        "tailscale serve status",
+    );
+  }
+  try {
+    await listenLoopback(server, port);
+  } catch (err) {
+    throw inUseError(err, port);
+  }
+  return (server.address() as AddressInfo).port;
+}
+
+// Tries one port of a range. False when another process has it; other errors are thrown.
+async function tryListen(server: Server, port: number): Promise<boolean> {
+  try {
+    await listenLoopback(server, port);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") return false;
+    throw err;
+  }
 }
 
 // A loopback port that tailscale does not already use. The port is free when it was checked.
@@ -294,24 +335,23 @@ async function stopChild(
   await clearServeRecord(stateDir);
 }
 
+// Rejects with the system's error, so the caller can tell a busy port from another failure.
 function listenLoopback(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const failed = (err: NodeJS.ErrnoException) => {
-      reject(
-        err.code === "EADDRINUSE"
-          ? new Error(
-              `port ${port} is already in use. Choose another with --port <n>, or --port auto ` +
-                "for any free port.",
-            )
-          : err,
-      );
-    };
-    server.once("error", failed);
+    server.once("error", reject);
     server.listen(port, "127.0.0.1", () => {
-      server.off("error", failed);
+      server.off("error", reject);
       resolve();
     });
   });
+}
+
+function inUseError(err: unknown, port: number): unknown {
+  if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") return err;
+  return new Error(
+    `port ${port} is already in use. Choose another with --port <n>, a range such as ` +
+      "--port 8787-8800, or --port auto for any free port.",
+  );
 }
 
 function closeHttp(server: Server): Promise<void> {
