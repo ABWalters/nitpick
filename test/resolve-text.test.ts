@@ -147,6 +147,20 @@ describe("resolveText and reveal", () => {
     }
   });
 
+  test("a quote stored without a heading path is exact on an unchanged page with one", async () => {
+    const short = { exact: "Alpha", prefix: "Reading 1", suffix: " words only." };
+    const card = block("a", "<h2>Reading 1</h2><p>Alpha words only.</p>");
+    assert.deepEqual(await resolve(card, short), ["exact", "shown", "a", "Alpha"]);
+    assert.deepEqual(await resolve(`<div hidden>${card}</div>`, short), [
+      "exact",
+      "hidden",
+      "a",
+      "Alpha",
+    ]);
+    assert.equal(await resolve(card + card, short), "ambiguous");
+    assert.equal(await resolve(card.replace("only", "more"), short), "missing");
+  });
+
   test("reveal opens the details around a target and tells the page", async () => {
     const page = await browser.newPage();
     try {
