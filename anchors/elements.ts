@@ -5,6 +5,8 @@ import { contextOf } from "./context.js";
 import { withDefaults, type AnchorOptions, type ResolvedOptions } from "./options.js";
 
 const LABEL_LIMIT = 120;
+// Boxes closer than this (in CSS pixels) touch; a larger gap between them is a visible separation.
+const TOUCH_GAP = 0.5;
 const LOCATOR_LIMIT = 2048;
 
 // Roles of controls a reader acts on. Structural roles such as main, region or list are not here,
@@ -173,12 +175,17 @@ function authoredMatches(root: Element, value: string, o: ResolvedOptions): Elem
   );
 }
 
-// An authored name with no box (display: contents, say) cannot be pointed at, so it does not
-// take the picks of the content inside it.
+// An element with display: contents has no box, so a reader cannot point at it. It does not take
+// the picks of the content inside it, whether it is authored or a control.
+function hasBox(element: Element): boolean {
+  const view = element.ownerDocument.defaultView;
+  return view ? view.getComputedStyle(element).display !== "contents" : true;
+}
+
 function nearestAuthored(element: Element, root: Element, o: ResolvedOptions): Element | null {
   let current: Element | null = element;
   while (current) {
-    if (authoredId(current, o) && isRendered(current)) return current;
+    if (authoredId(current, o) && hasBox(current)) return current;
     if (current === root) break;
     current = current.parentElement;
   }
@@ -188,7 +195,7 @@ function nearestAuthored(element: Element, root: Element, o: ResolvedOptions): E
 function nearestInteractive(element: Element, root: Element): Element | null {
   let current: Element | null = element;
   while (current) {
-    if (current.matches(interactive)) return current;
+    if (current.matches(interactive) && hasBox(current)) return current;
     if (current === root) break;
     current = current.parentElement;
   }
@@ -250,6 +257,7 @@ function visibleText(element: Element, o: ResolvedOptions, includeHidden = false
   const view = doc.defaultView;
   let text = "";
   let previous: Element | null = null; // the parent of the last text taken
+  let last: DOMRect | null = null; // the box of the last text taken that has one
   let lineBreak = false;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.nodeType === Node.ELEMENT_NODE) {
@@ -263,13 +271,35 @@ function visibleText(element: Element, o: ResolvedOptions, includeHidden = false
       (includeHidden || !isHiddenText(parent)) &&
       !parent.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
     ) {
-      if (previous && (lineBreak || breaksBetween(previous, parent, view))) text += " ";
+      const boxes = boxesOf(node, doc);
+      const first = boxes[0];
+      const apart = first !== undefined && last !== null && isApart(last, first);
+      if (previous && (lineBreak || apart || breaksBetween(previous, parent, view))) text += " ";
       text += node.textContent ?? "";
       previous = parent;
       lineBreak = false;
+      if (boxes.length > 0) last = boxes[boxes.length - 1] ?? last;
     }
   }
   return text;
+}
+
+// The boxes a text node is drawn in, one per line it occupies. Empty boxes (collapsed spaces) are
+// left out. Hidden text has none.
+function boxesOf(node: Node, doc: Document): DOMRect[] {
+  const range = doc.createRange();
+  range.selectNodeContents(node);
+  return [...range.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
+}
+
+// Whether `next` is drawn on another line than `last`, or with a visible gap before it. Touching
+// boxes (a span with no margin, "E" and "mail") are not apart. Margin, padding, a flex gap, an
+// inline-block spacer or a visibility: hidden separator all make a gap.
+function isApart(last: DOMRect, next: DOMRect): boolean {
+  const sameLine = next.top < last.bottom && next.bottom > last.top;
+  if (!sameLine) return true;
+  const gap = Math.max(next.left - last.right, last.left - next.right);
+  return gap > TOUCH_GAP;
 }
 
 // Whether a block-level box or a line break lies between two text parents inside `top`.

@@ -142,3 +142,54 @@ describe("what a pick names", () => {
       assert.deepEqual(result.listed, ["page", "at-limit"]);
     }));
 });
+
+// Labels keep words apart where a reader sees a gap: margin, padding, a flex gap, a spacer, or a
+// hidden element that still takes up room. Touching text stays joined.
+const GAPS = `<!doctype html><html><body>
+<main id="page">
+  <button id="margin"><span>For Priya</span><span style="margin-left: 6px">Ship</span></button>
+  <button id="badge">11:40<span style="margin: 0 4px">ok</span>Got</button>
+  <button id="spacer"><span>For Priya</span><span style="display: inline-block; width: 8px"></span>Ship</button>
+  <button id="hidden">A<span style="visibility: hidden">|</span>B</button>
+  <button id="flex"><span style="display: flex; gap: 6px"><span>Open</span><span>file</span></span></button>
+  <button id="touch"><span>E</span>mail</button>
+</main>
+</body></html>`;
+
+describe("labels and visual gaps", () => {
+  let browser: Browser;
+  let script: string;
+
+  before(async () => {
+    script = await anchorsScript();
+    browser = await launch();
+  });
+
+  after(async () => {
+    await browser?.close();
+  });
+
+  test("a visible gap separates words, and touching text stays joined", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(GAPS);
+      await page.addScriptTag({ content: script });
+      const labels = await page.evaluate(() => {
+        const root = document.getElementById("page")!;
+        return ["margin", "badge", "spacer", "hidden", "flex", "touch"].map(
+          (id) => window.Anchors!.captureTarget(document.getElementById(id)!, root).ref.label,
+        );
+      });
+      assert.deepEqual(labels, [
+        "For Priya Ship",
+        "11:40 ok Got",
+        "For Priya Ship",
+        "A B",
+        "Open file",
+        "Email",
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+});

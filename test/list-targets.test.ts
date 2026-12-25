@@ -215,3 +215,39 @@ describe("listing keeps content reachable and stays cheap", () => {
     });
   });
 });
+
+describe("a control with no box does not hide its content", () => {
+  let browser: Browser;
+  let script: string;
+
+  before(async () => {
+    script = await anchorsScript();
+    browser = await launch();
+  });
+
+  after(async () => {
+    await browser?.close();
+  });
+
+  test("a display: contents element with role=button leaves its paragraph listed", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(
+        `<main id="page"><div id="ctl" role="button" style="display: contents">` +
+          `<p id="para">Paragraph text</p></div><button id="real">Go</button></main>`,
+      );
+      await page.addScriptTag({ content: script });
+      const result = await page.evaluate(() => {
+        const root = document.getElementById("page")!;
+        return {
+          listed: window.Anchors!.listTargets(root).map((el) => el.id || el.localName),
+          named: window.Anchors!.targetElementOf(document.getElementById("para")!, root).id,
+        };
+      });
+      assert.deepEqual(result.listed, ["page", "para", "real"]);
+      assert.equal(result.named, "para");
+    } finally {
+      await page.close();
+    }
+  });
+});
