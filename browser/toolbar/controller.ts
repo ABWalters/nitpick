@@ -1,5 +1,6 @@
 // The toolbar's state and what each press does. It uses only the public API passed in as `fb`.
 import { batch, createMemo, createSignal, onCleanup } from "solid-js";
+import { reveal } from "../../anchors/reveal.js";
 import type { Anchor, Kind } from "../../core/types.js";
 import type { AskView, Nitpick, Snapshot } from "../connect.js";
 import type { Drawing } from "../draw/session.js";
@@ -283,8 +284,17 @@ export function createController(fb: Nitpick) {
     later("ring", 1600, () => setRing(null));
   }
 
-  function show(anchor: Anchor, room: number): void {
-    scrollToTarget(anchor, fb.locate(anchor), room);
+  function show(anchor: Anchor, room: number, then?: () => void): void {
+    const found = fb.locate(anchor);
+    const hidden = found.status === "available" && found.hidden;
+    if (found.status === "available" && anchor.type !== "page") reveal(found.target);
+    const scroll = () => {
+      scrollToTarget(anchor, hidden ? fb.locate(anchor) : found, room);
+      then?.();
+    };
+    // A page may show a slide or a tab a frame later than it hears of it.
+    if (hidden) requestAnimationFrame(() => requestAnimationFrame(scroll));
+    else scroll();
   }
 
   const phoneRoom = () => (matchMedia(PHONE).matches ? 220 : 0);
@@ -306,8 +316,8 @@ export function createController(fb: Nitpick) {
       compose(item.anchor, item, item.draft?.sending === true);
     } else setOpenId(id);
     if (here(item.revision)) {
-      show(item.anchor, phoneRoom());
-      ringAt(item.anchor);
+      const { anchor } = item;
+      show(anchor, phoneRoom(), () => ringAt(anchor));
     }
   }
 
@@ -316,6 +326,7 @@ export function createController(fb: Nitpick) {
     close();
     const element = document.querySelector(`[data-nitpick-ask="${CSS.escape(ask.ask)}"]`);
     if (!element) return;
+    reveal(element);
     element.scrollIntoView({ block: "center", behavior: calm() ? "instant" : "smooth" });
     ringAt(fb.fromElement(element));
   }

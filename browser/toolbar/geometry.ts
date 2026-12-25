@@ -30,6 +30,8 @@ const elementOf = (target: Element | Range): Element | null =>
 // The boxes of a located anchor: the lines of a text, or the element. A drawing is its ink.
 export function rectsOf(anchor: Anchor, found: Located): Rect[] {
   if (anchor.type === "page" || found.status !== "available") return [];
+  // Text under visibility:hidden still has boxes, but there is nothing there to mark.
+  if (found.hidden) return [];
   const off = offset();
   const boxes =
     found.target instanceof Range

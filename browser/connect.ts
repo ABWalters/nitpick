@@ -12,6 +12,7 @@ import { rounds } from "../core/session.js";
 import type { Anchor, Answer, Kind, Post, Session } from "../core/types.js";
 import { answerKey, askElement, askElements, applyAnswer, chosenOf, readAnswer } from "./asks.js";
 import { captureTarget } from "../anchors/elements.js";
+import { reveal } from "../anchors/reveal.js";
 import { captureText } from "../anchors/text.js";
 import { flashRect } from "./host.js";
 import { resolveAnchor, type Located } from "./locate.js";
@@ -589,6 +590,7 @@ function create(ends: Endpoints): Nitpick {
       const target = locate(thread);
       if (!target) return;
       const element = target instanceof Range ? target.startContainer.parentElement : target;
+      reveal(target);
       element?.scrollIntoView({ block: "center" });
       flashRect(target.getBoundingClientRect());
     },

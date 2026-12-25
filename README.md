@@ -184,7 +184,7 @@ fb.resolve(threadId);
 const result = await fb.send(); // { ok: true, round } or { ok: false, error }
 await fb.copy(); // unsent comments, or else the last round
 const known = fb.fromElement(element); // an anchor for a part you already have
-fb.locate(anchor); // { status: "available", target } or "missing" / "ambiguous" / "unsupported"
+fb.locate(anchor); // { status: "available", target, match?, hidden? } or "missing" / "ambiguous" / "unsupported"
 fb.edit(draftId, { kind: "note", body: "Shorter" }); // an unsent comment keeps its thread
 fb.unsend(); // only when getSnapshot().send.rejected: otherwise the server may have the round
 fb.subscribe(() => render(fb.getSnapshot()));
@@ -278,6 +278,7 @@ import {
   resolveElement,
   captureText,
   resolveText,
+  reveal,
   contextOf,
 } from "@abwalters/nitpick/anchors";
 
@@ -291,6 +292,17 @@ const text = formatComments([
 - `core`: the types (`Anchor`, `Ref`, `Kind`), `MAX_BODY_CHARS`, `describeAnchor` and
   `formatComments(comments)`. The formatter writes one numbered item per comment: its kind, its
   target and its body. It has no DOM and no Node imports.
+  `resolveText(quote, root)` returns `{ status: "available", range, match }`, or `"missing"` or
+  `"ambiguous"`. `match` is `"exact"` when the text around the quote is unchanged, and `"moved"` when it
+  changed but one place still fits clearly best. A tie or a weak match is never guessed. It searches
+  visible text first, then hidden text, and marks a hidden result with `hidden: true`.
+  `reveal(range)` (or `reveal(element)`) opens the `<details>` around the target and fires a bubbling
+  `nitpick-reveal` event on it, so a page can show the slide or tab it is in:
+
+```js
+document.addEventListener("nitpick-reveal", (event) => showSlideAround(event.target));
+```
+
 - `anchors`: capture and resolve an element (`captureElement`, `resolveElement`), list the parts
   a pick can name in document order for keyboard picking (`listTargets`), a selected text quote
   (`captureText`, `resolveText`) and the heading path above a node (`contextOf`).

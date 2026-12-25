@@ -1,10 +1,10 @@
-// Finds where an anchor is on the current page. Nothing is guessed: no match, or several, is reported.
+// Finds where an anchor is on the current page. Nothing is guessed: no clear match, or a tie, is reported.
 import type { Anchor } from "../core/types.js";
 import { resolveElement } from "../anchors/elements.js";
 import { resolveText } from "../anchors/text.js";
 
 export type Located =
-  | { status: "available"; target: Element | Range }
+  | { status: "available"; target: Element | Range; match?: "exact" | "moved"; hidden?: true }
   | { status: "missing" | "ambiguous" | "unsupported" };
 
 export function resolveAnchor(anchor: Anchor, root: Element): Located {
@@ -20,9 +20,9 @@ export function resolveAnchor(anchor: Anchor, root: Element): Located {
     }
     case "text": {
       const found = resolveText(anchor, root);
-      return found.status === "available"
-        ? { status: "available", target: found.range }
-        : { status: found.status };
+      if (found.status !== "available") return { status: found.status };
+      const { range, ...rest } = found;
+      return { ...rest, target: range };
     }
     default:
       return { status: "unsupported" };

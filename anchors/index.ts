@@ -12,4 +12,5 @@ export {
 } from "./elements.js";
 export { listTargets } from "./targets.js";
 export { captureText, resolveText, type Quote, type TextResolution } from "./text.js";
+export { reveal } from "./reveal.js";
 export { contextOf } from "./context.js";

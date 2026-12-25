@@ -1,48 +1,51 @@
-// Text anchors: a quote with a little context on each side. A quote must match exactly and only once.
+// Text anchors: a quote with a little context on each side. The quote must match exactly; the context
+// decides which occurrence it is. Visible text is searched first, then hidden text.
 import type { Anchor } from "../core/types.js";
 import { contextOf } from "./context.js";
+import { exactMatch, scoredMatch, type Candidate, type Verdict } from "./match.js";
 import { withDefaults, type AnchorOptions } from "./options.js";
 
 type TextAnchor = Extract<Anchor, { type: "text" }>;
 export type Quote = Pick<TextAnchor, "exact" | "prefix" | "suffix" | "context">;
 
 export type TextResolution =
-  | { status: "available"; range: Range }
+  // "moved": the context around the quote changed, and one place still fits it clearly best.
+  // hidden: the text is there but not shown; reveal(range) asks the page to show it.
+  | { status: "available"; range: Range; match: "exact" | "moved"; hidden?: true }
   | { status: "missing" | "ambiguous" };
 
 const MAX_QUOTE = 10_000;
 const CONTEXT = 64;
-// Form fields, scripts and hidden text. The host's excluded selector is added to these.
-const CONTROLS =
-  'input, textarea, select, script, style, [contenteditable]:not([contenteditable="false"]), [hidden], [inert], [aria-hidden="true"]';
+// Never quoted and never searched. The host's excluded selector is added to these.
+const NEVER =
+  'input, textarea, select, script, style, noscript, [contenteditable]:not([contenteditable="false"])';
 
-// Text the reader can see and that may be quoted: not form fields, scripts, hidden or excluded.
-function readable(node: Text, excluded: string): boolean {
+// The outermost element that keeps the reader from seeing this text, or null when it shows.
+function hiderOf(node: Text): Element | null {
+  let hider: Element | null = null;
   let element = node.parentElement;
   const view = node.ownerDocument.defaultView;
-  const skip = `${CONTROLS}, ${excluded}`;
   while (element) {
-    if (
-      element.localName === "details" &&
-      !element.hasAttribute("open") &&
-      !element.querySelector(":scope > summary")?.contains(node)
-    ) {
-      return false;
-    }
-    if (element.matches(skip) || element.getAttribute("aria-hidden")?.toLowerCase() === "true") {
-      return false;
-    }
     const style = view?.getComputedStyle(element);
     if (
+      (element.localName === "details" &&
+        !element.hasAttribute("open") &&
+        !element.querySelector(":scope > summary")?.contains(node)) ||
+      element.matches("[hidden], [inert]") ||
+      element.getAttribute("aria-hidden")?.toLowerCase() === "true" ||
       style?.display === "none" ||
       style?.visibility === "hidden" ||
       style?.visibility === "collapse"
     ) {
-      return false;
+      hider = element;
     }
     element = element.parentElement;
   }
-  return true;
+  return hider;
+}
+
+function quotable(node: Text, excluded: string): boolean {
+  return !node.parentElement?.closest(`${NEVER}, ${excluded}`);
 }
 
 function textNodes(root: Element): Text[] {
@@ -88,7 +91,7 @@ export function captureText(
   let end = 0;
   for (const node of textNodes(root)) {
     const [from, to] = selectedOffsets(range, node);
-    if (!readable(node, o.excluded)) {
+    if (!quotable(node, o.excluded) || hiderOf(node)) {
       if (to > from) return "Select only text that you can read, not form fields or hidden text.";
       continue;
     }
@@ -110,49 +113,107 @@ export function captureText(
   };
 }
 
-// Finds the quote again. The exact text, the prefix and the suffix must all match, once.
+// Finds the quote again. In order: the stored context, on visible and then hidden text; else the
+// place whose context is clearly closest, visible first. A tie is never decided.
 export function resolveText(
   quote: Quote,
   root: Element,
   options: AnchorOptions = {},
 ): TextResolution {
   if (!quote.exact || quote.exact.length > MAX_QUOTE) return { status: "missing" };
-  const { excluded } = withDefaults(options);
-  const nodes = textNodes(root).filter((node) => readable(node, excluded));
-  const text = nodes.map((node) => node.data).join("");
-  const matches: number[] = [];
-  for (
-    let offset = text.indexOf(quote.exact);
-    offset !== -1;
-    offset = text.indexOf(quote.exact, offset + 1)
-  ) {
-    const end = offset + quote.exact.length;
-    if (text.slice(0, offset).endsWith(quote.prefix) && text.slice(end).startsWith(quote.suffix)) {
-      matches.push(offset);
-    }
-  }
-  if (matches.length === 0) return { status: "missing" };
-  if (matches.length > 1) return { status: "ambiguous" };
-  const start = matches[0] ?? 0;
-  return rangeAt(nodes, root, start, quote.exact);
+  const o = withDefaults(options);
+  const nodes = textNodes(root).filter((node) => quotable(node, o.excluded));
+  const hiders = new Map(nodes.map((node) => [node, hiderOf(node)]));
+  const heading = (node: Text) => contextOf(node, root, o);
+  const shown = candidates(
+    quote.exact,
+    nodes.filter((node) => !hiders.get(node)),
+  );
+  const found = exactMatch(quote, shown, heading);
+  if (found) return resolution(found, root, "exact");
+  const hidden = hiddenCandidates(quote.exact, nodes, hiders);
+  const concealed = exactMatch(quote, hidden, heading);
+  if (concealed) return resolution(concealed, root, "exact", true);
+  const near = scoredMatch(quote, shown, heading);
+  if (near.status !== "missing") return resolution(near, root, "moved");
+  return resolution(scoredMatch(quote, hidden, heading), root, "moved", true);
 }
 
-function rangeAt(nodes: Text[], root: Element, start: number, exact: string): TextResolution {
-  const end = start + exact.length;
-  const range = root.ownerDocument.createRange();
+// Every place the quote occurs in these text nodes, read as one text.
+function candidates(exact: string, nodes: Text[]): Candidate[] {
+  const text = nodes.map((node) => node.data).join("");
+  const starts: number[] = [];
   let position = 0;
-  let started = false;
   for (const node of nodes) {
-    const next = position + node.length;
-    if (!started && start < next) {
-      range.setStart(node, start - position);
-      started = true;
-    }
-    if (started && end <= next) {
-      range.setEnd(node, end - position);
-      return { status: "available", range };
-    }
-    position = next;
+    starts.push(position);
+    position += node.length;
   }
-  return { status: "missing" };
+  const found: Candidate[] = [];
+  let first = 0;
+  for (let at = text.indexOf(exact); at !== -1; at = text.indexOf(exact, at + 1)) {
+    const end = at + exact.length;
+    while ((starts[first + 1] ?? Infinity) <= at) first++;
+    let last = first;
+    while ((starts[last + 1] ?? Infinity) < end) last++;
+    found.push({
+      start: nodes[first]!,
+      from: at - starts[first]!,
+      end: nodes[last]!,
+      to: end - starts[last]!,
+      around: [{ text, at }],
+    });
+  }
+  return found;
+}
+
+// Places that are at least partly hidden. Which hidden parts showed when the quote was taken is not
+// stored, so each place is read three ways: with everything shown, with its own hidden part shown,
+// and with that part shown instead of its peers (a slide or a tab panel).
+function hiddenCandidates(
+  exact: string,
+  nodes: Text[],
+  hiders: Map<Text, Element | null>,
+): Candidate[] {
+  const hiderIn = ({ start, end }: Candidate) => {
+    const last = nodes.indexOf(end);
+    for (let i = nodes.indexOf(start); i <= last; i++) {
+      const hider = hiders.get(nodes[i]!);
+      if (hider) return hider;
+    }
+    return null;
+  };
+  const views = new Map<Element, Candidate[]>();
+  return candidates(exact, nodes).flatMap((candidate) => {
+    const hider = hiderIn(candidate);
+    if (!hider) return [];
+    let others = views.get(hider);
+    if (!others) {
+      const beside = nodes.filter((node) => !hiders.get(node) || hider.contains(node));
+      // Siblings of the same tag are taken to be the other slides or panels.
+      const peers = [...(hider.parentElement?.children ?? [])].filter(
+        (child) => child !== hider && child.localName === hider.localName,
+      );
+      const instead = beside.filter((node) => !peers.some((peer) => peer.contains(node)));
+      others = [...candidates(exact, beside), ...candidates(exact, instead)];
+      views.set(hider, others);
+    }
+    const same = others.filter(
+      (other) => other.start === candidate.start && other.from === candidate.from,
+    );
+    return [{ ...candidate, around: [candidate, ...same].flatMap((c) => c.around) }];
+  });
+}
+
+function resolution(
+  found: Verdict,
+  root: Element,
+  match: "exact" | "moved",
+  hidden = false,
+): TextResolution {
+  if (found.status !== "available") return { status: found.status };
+  const { start, from, end, to } = found.candidate;
+  const range = root.ownerDocument.createRange();
+  range.setStart(start, from);
+  range.setEnd(end, to);
+  return { status: "available", range, match, ...(hidden ? { hidden: true as const } : {}) };
 }
