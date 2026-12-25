@@ -1,5 +1,6 @@
 // Where things are, in the coordinates of the toolbar layer (the visible part of the page).
 import type { Anchor } from "../../core/types.js";
+import { clipToScrollers } from "../clip.js";
 import type { Located } from "../locate.js";
 
 export interface Rect {
@@ -54,6 +55,23 @@ export function boundsOf(rects: Rect[]): Rect | null {
   const right = Math.max(...rects.map((r) => r.x + r.w));
   const bottom = Math.max(...rects.map((r) => r.y + r.h));
   return { x, y, w: right - x, h: bottom - y };
+}
+
+// The part of a box of the target that shows: cut by the scrolling areas around the target and by
+// the view. Null when none of it shows, for example when a strip has scrolled the target away.
+export function shownPart(found: Located, box: Rect): Rect | null {
+  const element = found.status === "available" ? elementOf(found.target) : null;
+  if (!element) return null;
+  const off = offset();
+  const size = viewSize();
+  const cut = clipToScrollers({ x: box.x + off.x, y: box.y + off.y, w: box.w, h: box.h }, element);
+  if (!cut) return null;
+  const left = Math.max(cut.x - off.x, 0);
+  const top = Math.max(cut.y - off.y, 0);
+  const right = Math.min(cut.x + cut.w - off.x, size.w);
+  const bottom = Math.min(cut.y + cut.h - off.y, size.h);
+  if (right < left || bottom < top) return null;
+  return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
 // Whether a point of the target is cut off by a scrolling area around it.

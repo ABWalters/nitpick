@@ -2,6 +2,7 @@
 // is taken by nitpick, not by the page. Escape cancels. Works the same on phones.
 import type { Ref } from "../core/types.js";
 import { captureTarget, targetElementOf } from "../anchors/elements.js";
+import { boxOf, clipToScrollers } from "./clip.js";
 import { fromUi, uiRoot } from "./host.js";
 
 export interface Pick {
@@ -40,25 +41,46 @@ export function pickElement(): Pick {
     }
   };
 
+  // Shows the box round the visible part of the element's target, or hides it.
   const showOver = (element: Element | null) => {
-    if (!element || isOwnControl(element)) {
+    const ours = element?.closest("[data-nitpick-ui]") != null; // the toolbar sits over the page
+    const target =
+      element && !ours && !isOwnControl(element) ? targetElementOf(element, body) : null;
+    const shown = target ? clipToScrollers(boxOf(target), target) : null;
+    if (!target || !shown) {
       box.hidden = true;
       return;
     }
-    const target = targetElementOf(element, body);
-    const rect = target.getBoundingClientRect();
     name(target);
-    box.classList.toggle("top", rect.top < 24);
+    box.classList.toggle("top", shown.y < 24);
     box.hidden = false;
-    box.style.left = `${rect.left}px`;
-    box.style.top = `${rect.top}px`;
-    box.style.width = `${rect.width}px`;
-    box.style.height = `${rect.height}px`;
+    box.style.left = `${shown.x}px`;
+    box.style.top = `${shown.y}px`;
+    box.style.width = `${shown.w}px`;
+    box.style.height = `${shown.h}px`;
   };
 
+  // The last place of a mouse or pen. A touch has no hover: a finger that moves is scrolling, so
+  // it shows nothing. Nothing is shown for a finger that taps either, the tap picks.
+  let hover: { x: number; y: number } | null = null;
   const onMove = (event: PointerEvent) => {
-    if (fromUi(event)) return showOver(null);
+    if (fromUi(event) || event.pointerType === "touch") {
+      hover = null;
+      return showOver(null);
+    }
+    hover = { x: event.clientX, y: event.clientY };
     showOver(document.elementFromPoint(event.clientX, event.clientY));
+  };
+
+  // Scrolling, of the page or of a strip inside it, moves what is under the pointer. The box
+  // follows that part, or hides when no mouse is over the page.
+  let frame = 0;
+  const onScroll = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      showOver(hover ? document.elementFromPoint(hover.x, hover.y) : null);
+    });
   };
 
   const onClick = (event: MouseEvent) => {
@@ -84,12 +106,18 @@ export function pickElement(): Pick {
     document.removeEventListener("pointermove", onMove, true);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onScroll);
+    cancelAnimationFrame(frame);
     box.remove();
   };
 
   document.addEventListener("pointermove", onMove, true);
   document.addEventListener("click", onClick, true);
   document.addEventListener("keydown", onKey, true);
+  // Capture, so a scroll inside a strip is heard too; scroll events do not bubble to the window.
+  window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  window.addEventListener("resize", onScroll);
 
   const cancel = () => {
     finish({ error: new Error("Picking was cancelled.") });
