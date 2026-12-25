@@ -80,11 +80,19 @@ test("a server stops after no activity, and a blocked wait says so and exits 3",
   const box = await sandbox();
   const signal = stopSignal();
   const server = await startServer(box.config, { timeoutMs: 2000, onStop: signal.onStop });
+  // Closing twice would remove the socket and lock of the server that the restart below starts in
+  // the same state folder, so the test closes once.
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await server.close();
+  };
   try {
     const { id } = parseOpen((await cli(["open", box.htmlFile], box.env)).stdout);
     const waiter = startCli(["wait", id], box.env);
     await signal.stopped;
-    await server.close();
+    await close();
 
     const run = await waiter.done;
     assert.equal(run.code, 3, run.stderr);
@@ -100,7 +108,7 @@ test("a server stops after no activity, and a blocked wait says so and exits 3",
     assert.match(again.stderr, /started the server in the background/);
     assert.match(again.stdout, new RegExp(`Published version 2 of session ${id}`));
   } finally {
-    await server.close().catch(() => undefined);
+    await close();
   }
 });
 
