@@ -15,6 +15,7 @@ import {
   type Requested,
 } from "./config.js";
 import { gatherFiles, type WireFile } from "./files.js";
+import { formatDuration, parseDuration } from "./duration.js";
 import { ensureServer, stopRunning, type Running } from "./launch.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { startServer } from "./server.js";
@@ -47,8 +48,16 @@ server flags (open, publish, wait, serve):
                    HTTPS at this computer's tailnet name. The mapping ends with the server, and
                    it never replaces an existing mapping. auto picks a port that tailscale does
                    not use.
+  --timeout <duration>
+                   the server stops after this long with no activity, such as 30m, 24h or 7d
+                   (units s, m, h, d; up to 365d). Activity is an agent command, or a reviewer
+                   loading a page or sending a round. Background refresh and a blocked wait do
+                   not count. Commands share one server, so the longest timeout wins. A command
+                   without the flag changes nothing. Without any, the server runs until stopped.
   Without --public-url or --tailscale, links are on this computer only. A running server keeps its
-  flags: a flag that differs from them is refused until nitpick stop.
+  flags: a flag that differs from them is refused until nitpick stop. A different --timeout is not.
+
+exit codes: 0 done, 1 error, 2 usage, 3 a wait ended because the server timed out.
 
 files: --asset <file> (repeatable) and --assets <folder> (repeatable). Paths are relative to the
 page's folder.`;
@@ -62,9 +71,13 @@ interface Parsed {
   port?: number | "auto";
   publicUrl?: string;
   tailscale: boolean;
+  timeoutMs?: number;
 }
 
 class UsageError extends Error {}
+
+// The exit code of a wait that ended because the server timed out, so a script can tell it apart.
+const TIMED_OUT_EXIT = 3;
 
 // The commands that take server flags.
 const FLAG_COMMANDS = new Set(["open", "publish", "wait", "serve"]);
@@ -112,7 +125,7 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-const VALUE_OPTIONS = ["--asset", "--assets", "--seen", "--port", "--public-url"];
+const VALUE_OPTIONS = ["--asset", "--assets", "--seen", "--port", "--public-url", "--timeout"];
 
 function parse(args: string[]): Parsed {
   const parsed: Parsed = {
@@ -133,6 +146,7 @@ function parse(args: string[]): Parsed {
       else if (arg === "--assets") parsed.folders.push(value);
       else if (arg === "--seen") parsed.seen = value;
       else if (arg === "--public-url") parsed.publicUrl = publicUrlOf(value);
+      else if (arg === "--timeout") parsed.timeoutMs = parseDuration(value);
       else parsed.port = value === "auto" ? "auto" : parsePort(value);
     } else if (arg.startsWith("--") && arg !== "-") {
       throw new UsageError(`unknown option ${arg}\n${USAGE}`);
@@ -147,7 +161,12 @@ function parse(args: string[]): Parsed {
 }
 
 function usesFlags(args: Parsed): boolean {
-  return args.port !== undefined || args.publicUrl !== undefined || args.tailscale;
+  return (
+    args.port !== undefined ||
+    args.publicUrl !== undefined ||
+    args.tailscale ||
+    args.timeoutMs !== undefined
+  );
 }
 
 // The flags a command gave. Omitted flags stay undefined, so they accept the running server.
@@ -156,6 +175,7 @@ function requestedOf(args: Parsed): Requested {
   if (args.port !== undefined) requested.port = args.port;
   if (args.publicUrl !== undefined) requested.publicUrl = args.publicUrl;
   if (args.tailscale) requested.tailscale = true;
+  if (args.timeoutMs !== undefined) requested.timeoutMs = args.timeoutMs;
   return requested;
 }
 
@@ -166,9 +186,12 @@ async function serve(args: Parsed): Promise<number> {
   process.once("SIGINT", shutDown);
   process.once("SIGTERM", shutDown);
   const config = { ...pathsFrom(process.env), ...defaultsFor(requestedOf(args)) };
-  const server = await startServer(config, { onStop: shutDown });
+  const server = await startServer(config, { onStop: shutDown, timeoutMs: args.timeoutMs });
   console.log(`nitpick: version ${VERSION}, pages at ${server.origin} (port ${server.port})`);
   console.log(`nitpick: agent socket ${server.socketPath}`);
+  if (server.timeoutMs !== undefined) {
+    console.log(`nitpick: stops after ${formatDuration(server.timeoutMs)} with no activity`);
+  }
   await stopped;
   await server.close();
   return 0;
@@ -278,12 +301,25 @@ async function waitForFile(file: string, args: Parsed): Promise<number> {
   }
   await say(`Open in your browser: ${url}`);
   await say(linkNote(server));
+  if (server.timeoutMs !== undefined) {
+    await say(
+      `This server stops after ${formatDuration(server.timeoutMs)} with no activity. ` +
+        "A reviewer's page load or Send keeps it running.",
+    );
+  }
   return await waitFor(paths, id);
 }
 
-// Blocks until the session has an unread round, then prints the command for it.
+// Blocks until the session has an unread round, then prints the command for it. When the server
+// stops for its timeout first, says so and exits with TIMED_OUT_EXIT.
 async function waitFor(paths: Paths, id: string): Promise<number> {
-  const reply = await send(paths, { cmd: "wait", id });
+  const reply = await request(paths.socketPath, { cmd: "wait", id });
+  if (reply.timedOut === true) {
+    console.error(`nitpick: ${String(reply.error)}`);
+    return TIMED_OUT_EXIT;
+  }
+  if (reply.ok !== true)
+    throw new Error(String(reply.error ?? "the nitpick server refused the command"));
   await say(
     `nitpick: session ${id} has ${String(reply.unread)} unread round(s). Run: nitpick read ${id}`,
   );

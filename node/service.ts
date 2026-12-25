@@ -7,6 +7,7 @@ import type { RoundEntry } from "../core/session.js";
 import type { Round, Session } from "../core/types.js";
 import { ServiceError } from "./errors.js";
 import type { Hub } from "./hub.js";
+import type { IdleTimer } from "./idle.js";
 import { MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_PAGE_BYTES, READ_LIMIT_BYTES } from "./limits.js";
 import { injectScript, titleOf } from "./page.js";
 import { checkPage, type AssetFile } from "./publish.js";
@@ -17,6 +18,8 @@ export { ServiceError } from "./errors.js";
 export interface Context {
   store: Store;
   hub: Hub;
+  idle: IdleTimer; // the --timeout clock: activity restarts it
+
   origin: string; // public origin, with no path
   stop: () => void; // asks the server to shut down, for `nitpick stop`
   port: number; // the loopback port the server listens on

@@ -28,6 +28,7 @@ const UNKNOWN = Symbol("unknown");
 export interface Running extends Settings {
   origin: string;
   version: string;
+  timeoutMs?: number; // the idle limit in force after this command asked for its own, if any
 }
 
 const OLD_SERVER = (socketPath: string) =>
@@ -36,7 +37,16 @@ const OLD_SERVER = (socketPath: string) =>
   "command again.";
 
 // Makes sure a server answers with the settings the command asked for, starting one if needed.
+// A --timeout is then handed over: the server keeps the longest one it is given.
 export async function ensureServer(paths: Paths, requested: Requested): Promise<Running> {
+  const running = await ensureRunning(paths, requested);
+  if (requested.timeoutMs === undefined) return running;
+  const reply = await request(paths.socketPath, { cmd: "timeout", ms: requested.timeoutMs });
+  if (reply.ok !== true) throw new Error(String(reply.error ?? "the server refused the timeout"));
+  return { ...running, timeoutMs: Number(reply.timeoutMs) };
+}
+
+async function ensureRunning(paths: Paths, requested: Requested): Promise<Running> {
   const deadline = Date.now() + CALLER_MS;
   for (;;) {
     const seen = await observe(paths.socketPath);

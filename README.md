@@ -62,9 +62,23 @@ changes the server.
 | `--port <n\|auto>`              | Loopback port of the page server. `auto` picks a free port. Default `8787`. With `--tailscale`, the same number is the tailnet HTTPS port.                     |
 | `--public-url <https://origin>` | The address that links use, as given, such as `https://box.example.test` or `http://box.local:8787`. The Host check accepts its host name. A full origin only. |
 | `--tailscale`                   | Runs `tailscale serve` in the foreground for this server: the same port over HTTPS at this computer's tailnet name. The name comes from tailscale.             |
+| `--timeout <duration>`          | Stops the server after this long with no activity, such as `30m`, `24h` or `7d`. Units `s`, `m`, `h`, `d`; up to `365d`. Default: run until stopped.           |
 
 Flags are given to `open`, `publish`, `wait` and `serve`. Without `--public-url` or `--tailscale`,
 links are for this computer only.
+
+**`--timeout`** stops the server when nothing has happened for that long, so a server that nobody
+will use does not stay running. Activity is an agent command (`open`, `publish`, `wait`, `read`,
+`reply`, and the rest), a reviewer loading a page, or a reviewer's Send. The toolbar's background
+refresh does not count, and neither does a `wait` that is blocked, so an agent that waits and dies
+does not keep the server alive. `--timeout 24h` lets an agent wait for a day.
+
+Commands share one server, so the longest timeout wins. A later command may lengthen the timeout, but
+it never shortens it, and a command without `--timeout` changes nothing. Unlike the other server
+flags, a different `--timeout` is not refused. When the timeout passes, the server shuts down cleanly:
+it removes its `tailscale serve` mapping and keeps its data. A `wait` that is blocked then prints that
+the server timed out, with how to start it again, and exits with code 3. Starting again with the same
+`--port`, `--public-url` or `--tailscale` gives the same links.
 
 **`--public-url` without `--tailscale`** does not start HTTPS or a proxy. Links use the address as
 given, so your own proxy must serve that address and forward it to `127.0.0.1:<port>`. Use an

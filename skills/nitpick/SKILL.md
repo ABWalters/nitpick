@@ -36,6 +36,11 @@ You publish the page, wait for a round, read it, reply in each thread and confir
      when 8787 is busy.
      A running server keeps its flags. If a command asks for a flag the running server does not have,
      it stops and says so. Then tell the user, and run `nitpick stop` only if the user agrees.
+   - `--timeout <duration>`: stops the server after that long with no activity, so it does not run
+     on for good. Use `--timeout 24h` on `wait` so the reviewer has a day. The server stops only when
+     nobody loads the page, sends a round or runs a command for that long. A blocked `wait` does not
+     count. When the timeout passes, a waiting `wait` exits with code 3 and says the server timed out.
+     Then run `wait <file.html>` again with the same flags to get the same link back.
 3. **Read.** When `wait` ends, run `nitpick read <id>`. For each thread it prints the target, the
    earlier conversation, the new comments and two reply commands. It also prints the answers to the
    page's questions. Read all of it before you act. Reading does not confirm anything.

@@ -9,8 +9,10 @@ import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Config } from "./config.js";
 import { startAgentSocket, type AgentSocket } from "./agent.js";
+import { formatDuration } from "./duration.js";
 import { createHandler } from "./http.js";
 import { Hub } from "./hub.js";
+import { IdleTimer } from "./idle.js";
 import { takeLock, type Lock } from "./lock.js";
 import { allowedHosts } from "./security.js";
 import type { Context } from "./service.js";
@@ -35,13 +37,25 @@ export interface RunningServer {
   origin: string;
   publicUrl: string | undefined;
   tailscale: boolean;
+  timeoutMs: number | undefined; // the idle limit in force, if any
   socketPath: string;
   close(): Promise<void>;
 }
 
 export interface ServerOptions {
-  // Called when the server should shut down: `nitpick stop`, a signal, or tailscale serve ending.
+  // Called when the server should shut down: `nitpick stop`, a signal, tailscale serve ending, or
+  // the idle timeout passing.
   onStop?: () => void;
+  timeoutMs?: number; // stop after this long with no activity; without it, run until stopped
+}
+
+// What a `wait` that the server ends for its timeout is told. The command prints it.
+export function timedOutMessage(limit: string): string {
+  return (
+    `the nitpick server timed out: it shut down after ${limit} with no activity (its --timeout). ` +
+    "Its pages and rounds are kept. Run the command again to start a new server. Pass the same " +
+    "--port, --public-url or --tailscale to keep the same link, and --timeout for a new limit."
+  );
 }
 
 export async function startServer(
@@ -95,9 +109,21 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   const bound = (http.address() as AddressInfo).port;
   const origin = originOf(config.publicUrl, bound, tailnet);
   const stop = options.onStop ?? (() => {});
+  let agent: AgentSocket | undefined;
+  // Runs once the limit passes with no activity. The blocked waits are told first, so they can
+  // say why, and then the server shuts down the same way as `nitpick stop`.
+  const idle = new IdleTimer(() => {
+    const limit = formatDuration(idle.limitMs ?? 0);
+    warn(`no activity for ${limit}, so the server stops. Its pages and rounds are kept.`);
+    void (async () => {
+      await agent?.endWaits(timedOutMessage(limit));
+      stop();
+    })();
+  });
   const ctx: Context = {
     store,
     hub: new Hub(),
+    idle,
     origin,
     stop,
     port: bound,
@@ -107,7 +133,6 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   http.on("request", createHandler(ctx, allowedHosts(origin), script));
 
   let serve: TailscaleServe | undefined;
-  let agent: AgentSocket;
   try {
     if (tailnet) serve = await startTailscaleServe(bound, tailnet, config.stateDir, stop);
     agent = await startAgentSocket(config.socketPath, ctx);
@@ -116,18 +141,23 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     await closeHttp(http);
     throw err;
   }
+  // The limit starts now, once the server is up, so a failed start never arms it.
+  if (options.timeoutMs !== undefined) idle.raise(options.timeoutMs);
+  const running = agent;
   return {
     port: bound,
     origin,
     publicUrl: ctx.publicUrl,
     tailscale: config.tailscale,
+    timeoutMs: idle.limitMs,
     socketPath: config.socketPath,
     async close() {
       // Order matters: the mapping goes first, then the lock, then the socket. A replacement can
       // only start once the socket is gone, and it must not see this server's mapping.
+      idle.stop();
       await serve?.stop();
       await lock.release();
-      await agent.close();
+      await running.close();
       await closeHttp(http);
     },
   };

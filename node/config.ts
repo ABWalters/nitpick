@@ -13,10 +13,12 @@ export interface Settings {
 }
 
 // The settings a command asked for. An omitted flag is undefined, and it accepts whatever runs.
+// timeoutMs is not a setting: a running server is never refused for it, and it only ever lengthens.
 export interface Requested {
   port?: number | "auto";
   publicUrl?: string;
   tailscale?: boolean;
+  timeoutMs?: number;
 }
 
 // Where a server keeps its state. The agent socket is inside it, so one folder has one server.

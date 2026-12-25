@@ -23,6 +23,8 @@ import {
 } from "./service.js";
 
 export interface AgentSocket {
+  // Ends every blocked `wait` with a reply that says the server timed out, then returns.
+  endWaits(message: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -32,15 +34,29 @@ export async function startAgentSocket(path: string, ctx: Context): Promise<Agen
   await clearStale(path);
 
   const open = new Set<Socket>();
+  const waiting = new Set<Socket>();
   const server = createServer((socket) => {
     open.add(socket);
     socket.once("close", () => open.delete(socket));
-    serveConnection(socket, ctx);
+    serveConnection(socket, ctx, waiting);
   });
   await listenOn(server, path);
   await chmod(path, 0o600);
 
   return {
+    async endWaits(message) {
+      const line = `${JSON.stringify({ ok: false, timedOut: true, error: message })}\n`;
+      // Each wait is done once its reply is written, or its socket has closed.
+      await Promise.all(
+        [...waiting].map(
+          (socket) =>
+            new Promise<void>((done) => {
+              socket.once("close", done);
+              socket.end(line, done);
+            }),
+        ),
+      );
+    },
     async close() {
       for (const socket of open) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -73,7 +89,7 @@ function listenOn(server: Server, path: string): Promise<void> {
   });
 }
 
-function serveConnection(socket: Socket, ctx: Context): void {
+function serveConnection(socket: Socket, ctx: Context, waiting: Set<Socket>): void {
   let buffer = "";
   let started = false;
   socket.setEncoding("utf8");
@@ -89,11 +105,16 @@ function serveConnection(socket: Socket, ctx: Context): void {
     }
     if (end === -1) return;
     started = true;
-    void run(socket, ctx, buffer.slice(0, end));
+    void run(socket, ctx, buffer.slice(0, end), waiting);
   });
 }
 
-async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
+async function run(
+  socket: Socket,
+  ctx: Context,
+  line: string,
+  waiting: Set<Socket>,
+): Promise<void> {
   let request: Record<string, unknown>;
   try {
     const value: unknown = JSON.parse(line);
@@ -102,6 +123,9 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
   } catch {
     return reply(socket, { ok: false, error: "the request must be one JSON object" });
   }
+  // A command is activity. Status is only the start-up check every command makes, and stop ends the
+  // server, so neither counts.
+  if (request.cmd !== "status" && request.cmd !== "stop") ctx.idle.touch();
   try {
     switch (request.cmd) {
       case "open": {
@@ -116,7 +140,14 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
         return reply(socket, { ok: true, ...(await publishRevision(ctx, id, html, files)) });
       }
       case "wait":
-        return wait(socket, ctx, text(request, "id"));
+        return wait(socket, ctx, text(request, "id"), waiting);
+      case "timeout": {
+        const ms = request.ms;
+        if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1) {
+          throw new ServiceError(400, "ms must be a whole number of milliseconds");
+        }
+        return reply(socket, { ok: true, timeoutMs: ctx.idle.raise(ms) ?? null });
+      }
       case "read": {
         const result = unread(ctx, text(request, "id"));
         return reply(socket, { ok: true, ...result });
@@ -150,6 +181,7 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
           port: ctx.port,
           publicUrl: ctx.publicUrl ?? null,
           tailscale: ctx.tailscale,
+          timeoutMs: ctx.idle.limitMs ?? null,
         });
       case "link": {
         const url = linkTo(ctx, text(request, "id"));
@@ -168,8 +200,9 @@ async function run(socket: Socket, ctx: Context, line: string): Promise<void> {
   }
 }
 
-// Answers at once if rounds are unread. Otherwise answers when the next round is sent.
-function wait(socket: Socket, ctx: Context, id: string): void {
+// Answers at once if rounds are unread. Otherwise answers when the next round is sent. A blocked
+// wait is not activity, so it never keeps the server alive for its --timeout.
+function wait(socket: Socket, ctx: Context, id: string, waiting: Set<Socket>): void {
   const stored = requireSession(ctx, id);
   const title = stored.session.title;
   const unreadNow = () => pendingRounds(stored.session).length;
@@ -177,13 +210,18 @@ function wait(socket: Socket, ctx: Context, id: string): void {
   if (unreadNow() > 0) {
     return reply(socket, { ok: true, id, title, unread: unreadNow() });
   }
+  waiting.add(socket);
   const stop = ctx.hub.listen(id, () => {
     const count = unreadNow();
     if (count === 0) return;
     stop();
+    waiting.delete(socket);
     reply(socket, { ok: true, id, title, unread: count });
   });
-  socket.once("close", stop);
+  socket.once("close", () => {
+    stop();
+    waiting.delete(socket);
+  });
 }
 
 function text(request: Record<string, unknown>, key: string): string {
