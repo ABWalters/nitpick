@@ -26,11 +26,12 @@ const MIN_SIDE = 12; // characters of context that must survive on each side
 const MIN_BLOCK = 6; // shorter runs, such as " the ", turn up in any two pieces of text
 
 // - While the stored heading is on the page, only places under it count.
-// - "exact": the context and the heading are unchanged. A shown copy wins over a hidden one.
+// - "exact": the context and the heading are unchanged. A shown copy wins over a hidden one. A quote
+//   stored without a heading path says nothing about headings, so its context alone decides.
 // - "moved" after a renamed heading: both sides of the context are unchanged.
 // - "moved" under the same heading: one side is unchanged and most of the other survives.
-// - A hidden place also needs context inside its own hidden part, so that a bare copy kept in a
-//   hidden template does not pass on the text around it.
+// - A hidden place also needs context inside its own hidden part, or the whole stored context there,
+//   so that a bare copy kept in a hidden template does not pass on the text around it.
 export function judge(quote: Quote, candidates: Candidate[], headings: Headings): Verdict {
   const headingThere = quote.context !== undefined && headings.has(quote.context);
   const prefix = flat(quote.prefix);
@@ -43,10 +44,10 @@ export function judge(quote: Quote, candidates: Candidate[], headings: Headings)
     const intact = before.endsWith(quote.prefix) && after.startsWith(quote.suffix);
     const survived = bothSides && survives(prefix, suffix, before, after);
     if (!intact && !survived) continue;
-    if (own && !hasOwnContext(prefix, suffix, own)) continue;
+    if (own && !hasOwnContext(quote, own)) continue;
     const under = headings.of(candidate.start) === quote.context;
     if (!under && headingThere) continue;
-    if (intact && under) exact.push(candidate);
+    if (intact && (under || quote.context === undefined)) exact.push(candidate);
     else if (under ? survived : intact && bothSides) moved.push(candidate);
   }
   const shown = exact.filter((candidate) => !candidate.own);
@@ -73,8 +74,16 @@ function survives(prefix: string, suffix: string, before: string, after: string)
   );
 }
 
-function hasOwnContext(prefix: string, suffix: string, own: { before: string; after: string }) {
+function hasOwnContext(quote: Quote, own: { before: string; after: string }) {
+  // Short context, such as a title above a few words, is enough when all of it is in there.
+  const whole =
+    quote.prefix.length + quote.suffix.length >= MIN_SIDE &&
+    own.before.endsWith(quote.prefix) &&
+    own.after.startsWith(quote.suffix);
+  const prefix = flat(quote.prefix);
+  const suffix = flat(quote.suffix);
   return (
+    whole ||
     shared(prefix, flat(own.before).slice(-prefix.length)) >= MIN_SIDE ||
     shared(suffix, flat(own.after).slice(0, suffix.length)) >= MIN_SIDE
   );
