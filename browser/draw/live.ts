@@ -3,6 +3,7 @@
 // Otherwise nothing is drawn. The picture an agent reads is the real record either way.
 import type { Anchor } from "../../core/types.js";
 import { resolveElement } from "../../anchors/elements.js";
+import { clipToScrollers, type Box } from "../clip.js";
 import { inkColours, uiRoot } from "../host.js";
 import { paintInk } from "./ink.js";
 
@@ -25,7 +26,8 @@ export function showInk(next: InkItem[]): void {
   items = next;
   if (!listening) {
     listening = true;
-    window.addEventListener("scroll", schedule, { passive: true });
+    // Capture, so a scroll inside a strip moves the ink too; scroll events do not bubble.
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
     window.addEventListener("resize", schedule);
   }
   schedule();
@@ -61,18 +63,25 @@ function paint(): void {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const colours = inkColours();
   for (const item of items) {
-    const origin = placeOf(item.anchor);
-    if (!origin) continue;
+    const place = placeOf(item.anchor);
+    if (!place) continue;
+    ctx.save();
+    // The ink stays inside the scrolling areas that cut its element off.
+    ctx.beginPath();
+    ctx.rect(place.shown.x, place.shown.y, place.shown.w, place.shown.h);
+    ctx.clip();
     ctx.globalAlpha = item.open ? 1 : 0.4;
-    const place = { scale: 1, dx: origin.left, dy: origin.top };
-    paintInk(ctx, item.anchor.strokes, place, inkColours());
+    const origin = { scale: 1, dx: place.left, dy: place.top };
+    paintInk(ctx, item.anchor.strokes, origin, colours);
+    ctx.restore();
   }
-  ctx.globalAlpha = 1;
 }
 
-// Where the drawing's element is on screen now, or null when the drawing no longer matches the page.
-function placeOf(anchor: DrawingAnchor): { left: number; top: number } | null {
+// Where the drawing's element is on screen now, and the part of it that is not cut off. Null when
+// the drawing no longer matches the page, or when nothing of it shows.
+function placeOf(anchor: DrawingAnchor): { left: number; top: number; shown: Box } | null {
   const on = resolveElement(anchor.on, document.body);
   if (on.status !== "available") return null;
   const rect = on.element.getBoundingClientRect();
@@ -85,7 +94,12 @@ function placeOf(anchor: DrawingAnchor): { left: number; top: number } | null {
     const now = [r.left - rect.left, r.top - rect.top, r.width, r.height];
     if (now.some((value, index) => Math.abs(value - (box[index] ?? 0)) > TOLERANCE)) return null;
   }
-  return { left: rect.left, top: rect.top };
+  // The ink may run past its element's own box (a drawing below short content), so what is cut is
+  // the view, by the areas around the element.
+  const view = { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+  const shown = clipToScrollers(view, on.element);
+  if (!shown) return null;
+  return { left: rect.left, top: rect.top, shown };
 }
 
 function createLayer(): HTMLCanvasElement {

@@ -1,5 +1,6 @@
 // Where things are, in the coordinates of the toolbar layer (the visible part of the page).
 import type { Anchor } from "../../core/types.js";
+import { clipBounds, clipToScrollers } from "../clip.js";
 import type { Located } from "../locate.js";
 
 export interface Rect {
@@ -56,21 +57,35 @@ export function boundsOf(rects: Rect[]): Rect | null {
   return { x, y, w: right - x, h: bottom - y };
 }
 
+// The part of a box of the target that shows: cut by the scrolling areas around the target and by
+// the view. Null when none of it shows, for example when a strip has scrolled the target away.
+export function shownPart(found: Located, box: Rect): Rect | null {
+  const element = found.status === "available" ? elementOf(found.target) : null;
+  if (!element) return null;
+  const off = offset();
+  const size = viewSize();
+  const cut = clipToScrollers({ x: box.x + off.x, y: box.y + off.y, w: box.w, h: box.h }, element);
+  if (!cut) return null;
+  const left = Math.max(cut.x - off.x, 0);
+  const top = Math.max(cut.y - off.y, 0);
+  const right = Math.min(cut.x + cut.w - off.x, size.w);
+  const bottom = Math.min(cut.y + cut.h - off.y, size.h);
+  if (right < left || bottom < top) return null;
+  return { x: left, y: top, w: right - left, h: bottom - top };
+}
+
 // Whether a point of the target is cut off by a scrolling area around it.
 export function clipped(found: Located, x: number, y: number): boolean {
   if (found.status !== "available") return true;
+  const element = elementOf(found.target);
+  if (!element) return false;
+  const bounds = clipBounds(element);
   const off = offset();
-  for (let el = elementOf(found.target)?.parentElement; el && el !== document.body;) {
-    const style = getComputedStyle(el);
-    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
-      const r = el.getBoundingClientRect();
-      const px = x + off.x;
-      const py = y + off.y;
-      if (px < r.left - 16 || px > r.right + 16 || py < r.top - 4 || py > r.bottom + 4) return true;
-    }
-    el = el.parentElement;
-  }
-  return false;
+  const px = x + off.x;
+  const py = y + off.y;
+  return (
+    px < bounds.left - 16 || px > bounds.right + 16 || py < bounds.top - 4 || py > bounds.bottom + 4
+  );
 }
 
 // Scrolls a target into the visible part, leaving `room` pixels free at the bottom for a card.

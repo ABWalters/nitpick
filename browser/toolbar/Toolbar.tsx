@@ -5,7 +5,7 @@ import type { Anchor } from "../../core/types.js";
 import type { Nitpick } from "../connect.js";
 import { Composer, ThreadCard } from "./Cards.js";
 import { createController, PHONE } from "./controller.js";
-import { boundsOf, clipped, rectsOf, viewSize, type Rect } from "./geometry.js";
+import { boundsOf, clipped, rectsOf, shownPart, viewSize, type Rect } from "./geometry.js";
 import { Icon } from "./icons.js";
 import { nameOf, type Item } from "./items.js";
 import { listen } from "./listen.js";
@@ -49,8 +49,13 @@ export function Toolbar(props: { fb: Nitpick }) {
       const text = item.anchor.type === "text";
       const box = text ? rects[0] : boundsOf(rects);
       if (!box || box.y + box.h < 0 || box.y > size.h) continue;
+      // Scrolled fully out of its strip or the view, the target has no pin; a pin never sticks to
+      // the edge of the view for a target that is not there.
+      const shown = shownPart(found, box);
+      if (!shown) continue;
       const wide = !phone() && item.state === "replied" ? 58 : 18;
-      const right = box.x + box.w + (item.anchor.type === "element" ? 4 : 0);
+      const right = shown.x + shown.w + (item.anchor.type === "element" ? 4 : 0);
+      if (right < 18) continue; // only a sliver shows, at the very edge
       let x = Math.max(18, Math.min(right, size.w - wide));
       const top = box.y - (text ? 8 : 0);
       const y = top + window.scrollY < 18 ? 18 - window.scrollY : top;
@@ -64,16 +69,22 @@ export function Toolbar(props: { fb: Nitpick }) {
   const marks = createMemo(() => {
     tick();
     const out: Mark[] = [];
+    // A mark is drawn only where its target shows: a strip cuts off what it scrolled away.
     const add = (anchor: Anchor | null | undefined, look: Mark["look"]) => {
       if (!anchor || anchor.type === "page") return;
-      const { rects } = placed(anchor);
+      const { found, rects } = placed(anchor);
       if (anchor.type === "text" && look !== "ring") {
-        out.push(...rects.map((r) => ({ ...r, look: "hl" as const })));
+        for (const r of rects) {
+          const shown = shownPart(found, r);
+          if (shown) out.push({ ...shown, look: "hl" as const });
+        }
         return;
       }
       if (anchor.type === "drawing" && look !== "ring") return; // the ink is the mark
       const b = boundsOf(rects);
-      if (b) out.push({ x: b.x - 5, y: b.y - 4, w: b.w + 10, h: b.h + 8, look });
+      if (!b) return;
+      const shown = shownPart(found, { x: b.x - 5, y: b.y - 4, w: b.w + 10, h: b.h + 8 });
+      if (shown) out.push({ ...shown, look });
     };
     for (const item of ui.items()) {
       if (item.anchor.type === "text" && ui.here(item.revision)) add(item.anchor, "hl");
