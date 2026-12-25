@@ -31,6 +31,43 @@ export function contextOf(
   return path.length > 0 ? path.map((item) => item.text).join(SEPARATOR) : undefined;
 }
 
+// The same heading paths for many nodes of one page, reading each heading once.
+export function headingIndex(root: Element, options: AnchorOptions = {}) {
+  const { excluded } = withDefaults(options);
+  const headings: Element[] = [];
+  const paths: string[] = [];
+  const open: { level: number; text: string }[] = [];
+  for (const heading of root.querySelectorAll(HEADINGS)) {
+    if (heading.closest(excluded)) continue;
+    const text = headingText(heading);
+    if (text === "") continue;
+    const level = Number(heading.localName.slice(1));
+    while (open.length > 0 && (open.at(-1)?.level ?? 0) >= level) open.pop();
+    open.push({ level, text });
+    headings.push(heading);
+    paths.push(open.map((item) => item.text).join(SEPARATOR));
+  }
+  const known = new Set(paths);
+  return {
+    has: (path: string) => known.has(path),
+    // What contextOf says for a text node.
+    of(node: Text): string | undefined {
+      const anchor = node.parentElement;
+      if (!anchor) return undefined;
+      let low = 0;
+      let high = headings.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        const starts = headings[middle]!.compareDocumentPosition(anchor);
+        if (starts & Node.DOCUMENT_POSITION_FOLLOWING) low = middle + 1;
+        else high = middle;
+      }
+      while (low > 0 && headings[low - 1]!.contains(anchor)) low--;
+      return paths[low - 1];
+    },
+  };
+}
+
 // What a reader sees in the heading. innerText keeps a badge or icon apart from the words before it.
 function headingText(heading: Element): string {
   const shown = (heading as HTMLElement).innerText ?? heading.textContent ?? "";

@@ -105,6 +105,12 @@ export function ThreadCard(props: { ui: Controller; item: Item; phone: boolean }
     const state = thread().anchorState;
     if (state === "missing") return "Not found on this page now.";
     if (state === "ambiguous") return "Matches more than one place on this page.";
+    if (state === "here") {
+      const found = ui.fb.locate(item().anchor);
+      return found.status === "available" && found.match === "moved"
+        ? "Moved: the text around it has changed."
+        : "";
+    }
     return state === "unsupported" ? "This kind of target is not supported." : "";
   };
   const status = () => {

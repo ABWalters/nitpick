@@ -88,7 +88,6 @@ export type Anchor =
       prefix: string;
       suffix: string;
       context?: string; // the headings before the text, as in Ref.context
-      within?: Ref;
     }
   | { type: "lines"; path: string; from: number; to: number; quote: string }
   | {

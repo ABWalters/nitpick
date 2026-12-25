@@ -18,9 +18,10 @@ export function List(props: { ui: Controller; phone: boolean }) {
   const where = (item: Item) => {
     if (item.anchor.type === "page") return "";
     if (!ui.here(item.revision)) return `On version ${item.revision}`;
-    const found = ui.fb.locate(item.anchor).status;
-    if (found === "missing") return "Not found on this page now";
-    return found === "ambiguous" ? "Matches more than one place" : "";
+    const found = ui.fb.locate(item.anchor);
+    if (found.status === "available") return found.match === "moved" ? "Moved" : "";
+    if (found.status === "missing") return "Not found on this page now";
+    return found.status === "ambiguous" ? "Matches more than one place" : "";
   };
   const row = (item: Item) => (
     <div class="line">

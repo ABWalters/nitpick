@@ -3,15 +3,8 @@
 // test calls it the way a host script would.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type Page } from "playwright-core";
-import { build } from "vite";
-
-declare global {
-  interface Window {
-    Anchors?: typeof import("../anchors/index.js");
-  }
-}
+import type { Browser, Page } from "playwright-core";
+import { anchorsScript, launch } from "./anchors-page.js";
 
 const PAGE = `<!doctype html><html><body>
 <main id="page">
@@ -34,34 +27,13 @@ const FRAMED = `<!doctype html><html><body>
 <iframe id="frame" srcdoc="<main id='page'><h1>Top</h1><section><h2>Sub</h2><p id='body'>Body</p><button id='save'>Save</button></section></main>"></iframe>
 </body></html>`;
 
-// Bundles the anchors entry into one script that sets window.Anchors. Nothing is written to disk.
-async function anchorsScript(): Promise<string> {
-  const outputs = (await build({
-    configFile: false,
-    logLevel: "warn",
-    build: {
-      write: false,
-      minify: false,
-      lib: {
-        entry: fileURLToPath(new URL("../../anchors/index.ts", import.meta.url)),
-        formats: ["iife"],
-        name: "Anchors",
-        fileName: () => "anchors.js",
-      },
-    },
-  })) as unknown as { output: { code: string }[] }[];
-  const [chunk] = outputs[0]?.output ?? [];
-  if (!chunk) throw new Error("the anchors bundle is empty");
-  return chunk.code;
-}
-
 describe("listTargets and framed headings", () => {
   let browser: Browser;
   let script: string;
 
   before(async () => {
     script = await anchorsScript();
-    browser = await chromium.launch({ executablePath: process.env.NITPICK_CHROMIUM || undefined });
+    browser = await launch();
   });
 
   after(async () => {

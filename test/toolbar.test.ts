@@ -77,6 +77,41 @@ describe("default toolbar", () => {
       assert.equal(read.split("first").length - 1, 1);
     }));
 
+  test("a comment on text that changed and was hidden is shown again, and marked moved", () =>
+    withPage(async (page) => {
+      await page.evaluate(() => {
+        document
+          .querySelector("h1")!
+          .insertAdjacentHTML(
+            "afterend",
+            '<section><p id="slide">Before the launch, every export keeps its layout everywhere.</p></section>',
+          );
+        const text = document.getElementById("slide")!.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, 19);
+        range.setEnd(text, 48);
+        getSelection()!.addRange(range);
+      });
+      await ui(page, ".bubble").click();
+      await field(page).fill("which layout?");
+      await ui(page, '[data-a="add"]').click();
+      await page.evaluate(() => {
+        const slide = document.getElementById("slide")!;
+        slide.firstChild!.textContent =
+          "After the launch, every export keeps its layout everywhere.";
+        slide.parentElement!.hidden = true;
+        document.addEventListener("nitpick-reveal", (event) => {
+          (event.target as Element).closest("section")!.hidden = false;
+        });
+      });
+      await pill(page, "list").click();
+      await ui(page, ".it").first().click();
+      await page.locator("#slide").waitFor();
+      await page.keyboard.press("Escape");
+      await pill(page, "list").click();
+      await ui(page, ".it small").getByText("Moved").waitFor();
+    }));
+
   test("a rejected comment can be changed and sent", () =>
     withPage(async (page, id) => {
       await add(page, "h1", "first");
