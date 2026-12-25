@@ -291,8 +291,9 @@ const text = formatComments([
 - `core`: the types (`Anchor`, `Ref`, `Kind`), `MAX_BODY_CHARS`, `describeAnchor` and
   `formatComments(comments)`. The formatter writes one numbered item per comment: its kind, its
   target and its body. It has no DOM and no Node imports.
-- `anchors`: capture and resolve an element (`captureElement`, `resolveElement`), a selected text
-  quote (`captureText`, `resolveText`) and the heading path above a node (`contextOf`).
+- `anchors`: capture and resolve an element (`captureElement`, `resolveElement`), list the parts
+  a pick can name in document order for keyboard picking (`listTargets`), a selected text quote
+  (`captureText`, `resolveText`) and the heading path above a node (`contextOf`).
 
 Hosts can change two defaults, through an options object as the last argument of each function:
 

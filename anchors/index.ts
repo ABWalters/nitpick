@@ -10,5 +10,6 @@ export {
   type Resolution,
   type Target,
 } from "./elements.js";
+export { listTargets } from "./targets.js";
 export { captureText, resolveText, type Quote, type TextResolution } from "./text.js";
 export { contextOf } from "./context.js";
