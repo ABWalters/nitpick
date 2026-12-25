@@ -340,5 +340,8 @@ with care.
 
 ## Not yet
 
-Starting a turn in an idle session, hooks, fuzzy matching of anchors, several reviewers and a
-licence.
+Starting a turn in an idle session, hooks, fuzzy matching of anchors and several reviewers.
+
+## Licence
+
+[MIT](LICENSE).
