@@ -118,3 +118,100 @@ describe("listTargets and framed headings", () => {
       assert.deepEqual(result.listed, ["page", "h1", "section", "h2", "body", "save"]);
     }));
 });
+
+describe("listing keeps content reachable and stays cheap", () => {
+  let browser: Browser;
+  let script: string;
+
+  before(async () => {
+    script = await anchorsScript();
+    browser = await launch();
+  });
+
+  after(async () => {
+    await browser?.close();
+  });
+
+  async function withPage(html: string, run: (page: Page) => Promise<void>): Promise<void> {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(html);
+      await page.addScriptTag({ content: script });
+      await run(page);
+    } finally {
+      await page.close();
+    }
+  }
+
+  const ids = (page: Page, candidates?: string) =>
+    page.evaluate((selector) => {
+      const root = document.getElementById("page")!;
+      const options = selector ? { candidates: selector } : {};
+      return window.Anchors!.listTargets(root, options).map((el) => el.id || el.localName);
+    }, candidates);
+
+  // A focusable scroll region (tabindex="0", no role) is a container: its content stays listed.
+  test("a focusable container with no role does not swallow the content inside it", () =>
+    withPage(
+      `<main id="page"><div id="scroller" tabindex="0"><h2 id="h">Heading</h2>
+       <p id="p">Paragraph</p><button id="b">Go</button></div></main>`,
+      async (page) => {
+        assert.deepEqual(await ids(page), ["page", "scroller", "h", "p", "b"]);
+      },
+    ));
+
+  // A wrapper with display: contents has no box, so a reader cannot point at it; its content is listed.
+  test("an authored wrapper with no box does not hide the content inside it", () =>
+    withPage(
+      `<main id="page"><div id="wrap" data-nitpick-id="wrap" style="display:contents">
+       <h2 id="h">Heading</h2><p id="p">Paragraph</p></div></main>`,
+      async (page) => {
+        assert.deepEqual(await ids(page), ["page", "h", "p"]);
+        assert.equal(
+          await page.evaluate(() => {
+            const root = document.getElementById("page")!;
+            const p = document.getElementById("p")!;
+            return window.Anchors!.targetElementOf(p, root).id;
+          }),
+          "p",
+        );
+      },
+    ));
+
+  test("candidates narrows the list, and a candidate inside a control names the control", () =>
+    withPage(
+      `<main id="page"><h1 id="t">Top</h1><section><h2 id="s">Sub</h2>
+       <button id="b"><span id="x">Go</span></button><p id="q">Text</p></section></main>`,
+      async (page) => {
+        assert.deepEqual(await ids(page, "h1, h2"), ["t", "s"]);
+        assert.deepEqual(await ids(page, "span"), ["b"]);
+        assert.deepEqual(await ids(page, "section"), ["section"]);
+      },
+    ));
+
+  // 500 sections, each with a heading, a row and a control: 2,501 listed parts on one page.
+  test("listing a page of 500 headed rows is fast", () => {
+    const rows = Array.from(
+      { length: 500 },
+      (_, i) =>
+        `<section><h2>Heading ${i}</h2><div class="row"><p>Row ${i} text</p>` +
+        `<button>Open ${i}</button></div></section>`,
+    ).join("");
+    return withPage(`<main id="page">${rows}</main>`, async (page) => {
+      const timing = await page.evaluate(() => {
+        const root = document.getElementById("page")!;
+        const times: number[] = [];
+        let count = 0;
+        for (let run = 0; run < 3; run++) {
+          const start = performance.now();
+          count = window.Anchors!.listTargets(root).length;
+          times.push(performance.now() - start);
+        }
+        return { count, best: Math.min(...times) };
+      });
+      assert.equal(timing.count, 2501);
+      // The bound leaves room for slow machines; the old per-element naming took over a second.
+      assert.ok(timing.best < 100, `one listing took ${timing.best.toFixed(1)} ms`);
+    });
+  });
+});
