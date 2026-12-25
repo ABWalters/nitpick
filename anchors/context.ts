@@ -14,7 +14,8 @@ export function contextOf(
   options: AnchorOptions = {},
 ): string | undefined {
   const { excluded } = withDefaults(options);
-  const anchor = node instanceof Element ? node : node.parentElement;
+  // Not `instanceof Element`: an element from a same-origin iframe is another realm's Element.
+  const anchor = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
   if (!anchor) return undefined;
   const path: { level: number; text: string }[] = [];
   for (const heading of root.querySelectorAll(HEADINGS)) {
