@@ -293,7 +293,9 @@ const text = formatComments([
   `formatComments(comments)`. The formatter writes one numbered item per comment: its kind, its
   target and its body. It has no DOM and no Node imports.
   `resolveText(quote, root)` returns `{ status: "available", range, match }`, or `"missing"` or
-  `"ambiguous"`. It searches shown and hidden text, and marks a hidden result with `hidden: true`. It
+  `"ambiguous"`. It searches shown and hidden text, and marks a hidden result with `hidden: true`.
+  Content under `inert` counts as shown. `captureText` leaves hidden and excluded text out of a
+  selection, and refuses it when nothing else is left or both its ends are in such text. It
   does not rank places: two places that pass these rules are `"ambiguous"`.
 
 - While the stored heading is on the page, only places under it count.

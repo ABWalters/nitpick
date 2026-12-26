@@ -38,7 +38,8 @@ function hiderFinder(): (node: Text) => Element | null {
     if (!hider) {
       const style = element.ownerDocument.defaultView?.getComputedStyle(element);
       const hides =
-        element.matches("[hidden], [inert]") ||
+        // Not [inert]: it blocks input, and a locked form or page is still read.
+        element.matches("[hidden]") ||
         element.getAttribute("aria-hidden")?.toLowerCase() === "true" ||
         style?.display === "none" ||
         style?.visibility === "hidden" ||
@@ -91,7 +92,11 @@ function selectedOffsets(range: Range, node: Text): [number, number] {
   return [start, end];
 }
 
-// Reads the quote for a selection. Returns an error message when the selection cannot be quoted.
+const UNREADABLE = "Select only text that you can read, not form fields or hidden text.";
+
+// Reads the quote for a selection. Hidden and excluded text inside it is left out, as resolveText
+// leaves it out. Returns an error message when nothing is left, or when the selection both starts
+// and ends in such text.
 export function captureText(
   range: Range,
   root: Element,
@@ -108,24 +113,31 @@ export function captureText(
   let text = "";
   let start: number | undefined;
   let end = 0;
+  let first: Text | undefined; // the first text quoted: the heading path is read from it
+  let startsSkipped: boolean | undefined; // of the first and last selected text that is not blank
+  let endsSkipped = false;
   const quotable = quotableFilter(o.excluded);
   const hiderOf = hiderFinder();
   for (const node of textNodes(root)) {
     const [from, to] = selectedOffsets(range, node);
-    if (!quotable(node) || hiderOf(node)) {
-      if (to > from) return "Select only text that you can read, not form fields or hidden text.";
-      continue;
+    const skipped = !quotable(node) || hiderOf(node) !== null;
+    if (to > from && node.data.slice(from, to).trim()) {
+      startsSkipped ??= skipped;
+      endsSkipped = skipped;
     }
+    if (skipped) continue;
     if (to > from) {
+      first ??= node;
       start ??= text.length + from;
       end = text.length + to;
     }
     text += node.data;
   }
-  if (start === undefined || !text.slice(start, end).trim())
-    return "Select some text on the page first.";
+  if (startsSkipped && endsSkipped) return UNREADABLE;
+  if (first === undefined || start === undefined || !text.slice(start, end).trim())
+    return startsSkipped === undefined ? "Select some text on the page first." : UNREADABLE;
   if (end - start > MAX_QUOTE) return "Select less text: at most 10,000 characters.";
-  const context = contextOf(range.startContainer, root, o);
+  const context = contextOf(first, root, o);
   return {
     exact: text.slice(start, end),
     prefix: text.slice(Math.max(0, start - CONTEXT), start),
@@ -142,13 +154,57 @@ export function resolveText(
 ): TextResolution {
   if (!quote.exact || quote.exact.length > MAX_QUOTE) return { status: "missing" };
   const o = withDefaults(options);
-  const found = candidates(
-    quote,
-    textNodes(root).filter(quotableFilter(o.excluded)),
-    hiderFinder(),
-  );
-  if (found.length === 0) return { status: "missing" };
-  return resolution(judge(quote, found, headingIndex(root, o)), root);
+  const nodes = textNodes(root).filter(quotableFilter(o.excluded));
+  const hiderOf = hiderFinder();
+  const found = candidates(quote, nodes, hiderOf);
+  const headings = headingIndex(root, o);
+  let verdict = judge(quote, found, headings);
+  if (verdict.status === "missing") {
+    verdict = judge(quote, verbatim(quote, nodes, hiderOf), headings);
+  }
+  return resolution(verdict, root);
+}
+
+// Places where the stored context and quote stand character for character in all the text, hidden
+// parts included: what was read when a part now hidden was shown, or by a reader that does not skip
+// hidden text. The quote needs some shown text, so that a hidden copy does not count.
+function verbatim(
+  quote: Quote,
+  nodes: Text[],
+  hiderOf: (node: Text) => Element | null,
+): Candidate[] {
+  const { prefix, exact, suffix } = quote;
+  const text = nodes.map((node) => node.data).join("");
+  const whole = prefix + exact + suffix;
+  const found: Candidate[] = [];
+  let first = 0;
+  let offset = 0; // where nodes[first] starts in `text`
+  for (let match = text.indexOf(whole); match !== -1; match = text.indexOf(whole, match + 1)) {
+    const at = match + prefix.length;
+    const end = at + exact.length;
+    while (offset + nodes[first]!.length <= at) offset += nodes[first++]!.length;
+    let last = first;
+    let lastOffset = offset;
+    let shown = false;
+    for (;;) {
+      const node = nodes[last]!;
+      const part = node.data.slice(Math.max(0, at - lastOffset), end - lastOffset);
+      shown ||= part.trim() !== "" && !hiderOf(node);
+      if (lastOffset + node.length >= end) break;
+      lastOffset += node.length;
+      last++;
+    }
+    if (!shown) continue;
+    found.push({
+      start: nodes[first]!,
+      from: at - offset,
+      end: nodes[last]!,
+      to: end - lastOffset,
+      before: prefix,
+      after: suffix,
+    });
+  }
+  return found;
 }
 
 // Every place the quote occurs, in the shown text or in one hidden part, with the text around it.

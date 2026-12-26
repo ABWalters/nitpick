@@ -161,6 +161,62 @@ describe("resolveText and reveal", () => {
     assert.equal(await resolve(card.replace("only", "more"), short), "missing");
   });
 
+  test("locked (inert) content is read as usual", async () => {
+    const html = block("a", para(), "inert") + block("b", OTHER);
+    assert.deepEqual(await resolve(html), at("exact", "shown", "a"));
+  });
+
+  test("a selection leaves hidden and excluded text out, and its quote is found again", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(
+        `<h2>Title</h2><p id="p"><b>Read the</b> <i hidden>secret</i><s data-nitpick-exclude>Copy</s>` +
+          `<em>whole note</em><u hidden>tail</u></p>`,
+      );
+      await page.addScriptTag({ content: script });
+      const results = await page.evaluate(() => {
+        const text = (selector: string) => document.querySelector(selector)!.firstChild!;
+        const capture = (from: string, to: string) => {
+          const range = document.createRange();
+          range.setStart(text(from), 0);
+          range.setEnd(text(to), text(to).textContent!.length);
+          return window.Anchors!.captureText(range, document.body);
+        };
+        const quote = capture("b", "em");
+        const found =
+          typeof quote !== "string" && window.Anchors!.resolveText(quote, document.body);
+        return {
+          exact: typeof quote === "string" ? quote : quote.exact,
+          match: found && found.status === "available" ? found.match : found,
+          oneEnd: typeof capture("i", "em"),
+          bothEnds: typeof capture("i", "u"),
+          nothing: typeof capture("i", "s"),
+        };
+      });
+      assert.deepEqual(results, {
+        exact: "Read the whole note",
+        match: "exact",
+        oneEnd: "object",
+        bothEnds: "string",
+        nothing: "string",
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("text hidden since the quote was taken still counts when all of it matches", async () => {
+    const note = "Note: repacked on every request. ";
+    const quote = { exact: "Packed page", prefix: "GET /index ", suffix: ` ${note}` };
+    const row = (id: string, attributes: string) =>
+      block(id, `<p>GET /index Packed page <span ${attributes}>${note}</span></p>`);
+    const found = ["exact", "shown", "a", "Packed page"];
+    assert.deepEqual(await resolve(row("a", "hidden"), quote), found);
+    assert.equal(await resolve(row("a", "hidden") + row("b", "hidden"), quote), "ambiguous");
+    const edited = row("a", "hidden").replace("every request", "each call");
+    assert.equal(await resolve(edited, quote), "missing");
+  });
+
   test("reveal opens the details around a target and tells the page", async () => {
     const page = await browser.newPage();
     try {
