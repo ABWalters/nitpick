@@ -133,6 +133,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     store,
     hub: new Hub(),
     idle,
+    closing: false,
     origin,
     stop,
     port: bound,

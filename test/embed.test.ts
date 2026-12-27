@@ -232,3 +232,47 @@ test("a server on a wildcard host gives links that work on loopback", async () =
     await nitpick.close();
   }
 });
+
+test("close runs once, and a send during the drain is refused", async () => {
+  const nitpick = await start();
+  const page = await nitpick.publish("board", PAGE);
+  const port = portOf(nitpick);
+  const closing = nitpick.close();
+  assert.equal(nitpick.close(), closing);
+  const sent = await http(
+    port,
+    "POST",
+    `/s/${tokenOf(page.url)}/nitpick/send`,
+    JSON.stringify({ rounds: [{ id: "round00021", revision: 1, posts: [], answers: [] }] }),
+    { "Content-Type": "application/json" },
+  );
+  assert.equal(sent.status, 503, sent.body);
+  await closing;
+});
+
+test("a render that finishes after a newer publish does not overwrite it", async () => {
+  let started = () => {};
+  const begun = new Promise<void>((resolve) => (started = resolve));
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const nitpick = await start({
+    render: async () => {
+      started();
+      await gate;
+      return PAGE.replace("Board", "Beta");
+    },
+  });
+  try {
+    const page = await nitpick.publish("board", PAGE.replace("Board", "Alpha"));
+    const loading = http(portOf(nitpick), "GET", `/s/${tokenOf(page.url)}/`, undefined);
+    await begun;
+    await nitpick.publish("board", PAGE.replace("Board", "Gamma"));
+    release();
+    const shown = await loading;
+    assert.equal(shown.status, 200);
+    assert.match(shown.body, /Gamma/);
+    assert.doesNotMatch(shown.body, /Beta/);
+  } finally {
+    await nitpick.close();
+  }
+});

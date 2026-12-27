@@ -4,6 +4,7 @@
 // compare-and-store is locked. A render that throws, or takes longer than RENDER_MS, fails the load:
 // the reviewer then sees an error page, and the page keeps its last version.
 import type { Stored } from "./store.js";
+import { latestRevision } from "../core/session.js";
 import { versionIfChanged, type Context } from "./service.js";
 
 const RENDER_MS = 5000;
@@ -12,12 +13,13 @@ export async function rebuildLatest(ctx: Context, stored: Stored): Promise<void>
   const render = ctx.render;
   const source = stored.source;
   if (render === undefined || source === undefined) return;
+  const basis = latestRevision(stored.session);
   const html = await within(
     Promise.resolve().then(() => render(source)),
     RENDER_MS,
   );
   if (typeof html !== "string") throw new Error("the render hook must return the page's HTML");
-  await versionIfChanged(ctx, stored.session.id, html);
+  await versionIfChanged(ctx, stored.session.id, html, basis);
 }
 
 function within<T>(work: Promise<T>, ms: number): Promise<T> {

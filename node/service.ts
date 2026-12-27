@@ -21,6 +21,7 @@ export interface Context {
   hub: Hub;
   idle: IdleTimer; // the --timeout clock: activity restarts it
   implicit: boolean; // started by a command with no server flags, so a flagged command may replace it
+  closing: boolean; // a host's close() has started: POST requests are refused, reads still answer
 
   origin: string; // public origin, with no path
   stop: () => void; // asks the server to shut down, for `nitpick stop`
@@ -109,14 +110,18 @@ export function publishRevision(
 }
 
 // The revision a rebuild stores, when the HTML differs from the latest revision. Runs under the
-// session's lock, so the comparison and the store cannot interleave with another version.
+// session's lock, so the comparison and the store cannot interleave with another version. `basis`
+// is the latest revision number when the render began: if another version was added since, the
+// render is out of date and is not stored over it.
 export function versionIfChanged(
   ctx: Context,
   id: string,
   html: string,
+  basis: number | undefined,
 ): Promise<{ stored: boolean }> {
   return ctx.locks.run(`session:${id}`, async () => {
     const stored = requireSession(ctx, id);
+    if (latestRevision(stored.session) !== basis) return { stored: false };
     if (sha256Of(stored) === sha256(html)) return { stored: false };
     await publishRevisionLocked(ctx, stored, html);
     return { stored: true };

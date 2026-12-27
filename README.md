@@ -195,7 +195,8 @@ fb.subscribe(() => render(fb.getSnapshot()));
 send state, the round state and the open drawing. It is the shape `useSyncExternalStore` expects.
 
 `rounds.sent` counts the rounds the server has. `rounds.read` counts the rounds the agent confirmed
-with `nitpick ack`, so the agent has received them. `agentWaiting` is true while an agent is blocked
+with `nitpick ack`. The page then says "Agent confirmed it". That means the agent took the rounds in
+and said so. It does not prove the agent read or acted on them. `agentWaiting` is true while an agent is blocked
 in `nitpick wait` on this session. When it is false, a Send is still saved, and the agent reads it
 at its next check.
 
@@ -348,8 +349,8 @@ const nitpick = await startNitpick({
 });
 const page = await nitpick.publish("survey", html); // page.url is the link for the reviewer
 const { unread } = await nitpick.wait(page.id); // resolves once a Send is in, all its rounds at once
-const { text } = await nitpick.read(page.id); // every unread round, as text
-await nitpick.ack(page.id, 1); // confirms them
+const { text, lastRound } = await nitpick.read(page.id); // every unread round, as text, and the last number
+await nitpick.ack(page.id, lastRound); // confirms every round up to it
 await nitpick.close();
 ```
 

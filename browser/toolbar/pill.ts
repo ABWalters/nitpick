@@ -131,10 +131,15 @@ export function pillShape(i: PillInput): PillShape {
     const read = i.rounds.read >= i.rounds.sent;
     const status =
       i.rounds.sent > 0
-        ? item(undefined, read ? "ok2" : "ok", read ? "Agent has read it" : "Sent, not read yet", {
-            short: read ? "Read" : "Not read",
-            look: "status",
-          })
+        ? item(
+            undefined,
+            read ? "ok2" : "ok",
+            read ? "Agent confirmed it" : "Sent, not confirmed yet",
+            {
+              short: read ? "Confirmed" : "Not confirmed",
+              look: "status",
+            },
+          )
         : undefined;
     const middle = ack ?? status;
     return { lead, middle: middle ? [middle] : [], main: { ...comment, look: "solid" } };

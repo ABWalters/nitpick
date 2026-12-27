@@ -79,6 +79,7 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
   const ctx = server.context;
   const waits = new Set<(error: Error) => void>();
   let closed = false;
+  let closing: Promise<void> | undefined;
 
   const open = (): void => {
     if (closed) throw new Error("the nitpick server is closed");
@@ -126,14 +127,21 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
       if (through <= session.ackedThrough) return;
       await ackRounds(ctx, id, through);
     },
-    async close() {
-      if (closed) return;
-      closed = true;
-      for (const cancel of [...waits]) cancel(new Error("the nitpick server closed"));
-      await new Promise((resolve) => setTimeout(resolve, DRAIN_MS));
-      await server.close();
+    close() {
+      closing ??= shutDown();
+      return closing;
     },
   };
+
+  // Starts at once: from here no call is accepted and no page can write. Only reads still answer,
+  // for the drain.
+  async function shutDown(): Promise<void> {
+    closed = true;
+    ctx.closing = true;
+    for (const cancel of [...waits]) cancel(new Error("the nitpick server closed"));
+    await new Promise((resolve) => setTimeout(resolve, DRAIN_MS));
+    await server.close();
+  }
 }
 
 function portSettings(

@@ -64,6 +64,9 @@ async function handle(
   const url = new URL(req.url ?? "/", "http://nitpick.invalid");
   const refusal = refuse(req, allowed, method === "POST");
   if (refusal) return json(res, refusal.status, { ok: false, error: refusal.error });
+  if (method === "POST" && ctx.closing) {
+    return json(res, 503, { ok: false, error: "the server is closing; the send was not stored" });
+  }
 
   if (url.pathname === "/favicon.ico") {
     res.writeHead(204);

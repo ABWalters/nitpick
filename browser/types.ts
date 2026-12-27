@@ -125,6 +125,8 @@ export type Located =
   | { status: "available"; target: Element | Range; match?: "exact" | "moved"; hidden?: true }
   | { status: "missing" | "ambiguous" | "unsupported" };
 
-// The toolbar module served at /nitpick.js. It is loaded by the page at run time, not imported, so
-// this declares its shape for the page's own code. The module itself provides the function.
-export declare function connect(): Nitpick;
+// The shape of the toolbar module served at /nitpick.js, for a page that loads it with a dynamic
+// import: `const { connect } = (await import("/nitpick.js")) as NitpickModule;`.
+export interface NitpickModule {
+  connect(): Nitpick;
+}
