@@ -61,7 +61,7 @@ describe("default toolbar", () => {
     withPage(async (page, id) => {
       await add(page, "h1", "first");
       // The server stores the round, but its answer is lost.
-      await page.route("**/nitpick/rounds", async (route) => {
+      await page.route("**/nitpick/send", async (route) => {
         await route.fetch();
         await route.abort();
       });
@@ -70,7 +70,7 @@ describe("default toolbar", () => {
       await ui(page, ".pin").click();
       assert.equal(await field(page).isEditable(), false);
       await ui(page, ".card .btn.solid").click();
-      await page.unroute("**/nitpick/rounds");
+      await page.unroute("**/nitpick/send");
       await pill(page, "send").click();
       await ui(page, ".pill .done").waitFor();
       const read = (await cli(["read", id], box.env)).stdout;
@@ -115,7 +115,7 @@ describe("default toolbar", () => {
   test("a rejected comment can be changed and sent", () =>
     withPage(async (page, id) => {
       await add(page, "h1", "first");
-      await page.route("**/nitpick/rounds", (route) =>
+      await page.route("**/nitpick/send", (route) =>
         route.fulfill({ status: 400, json: { ok: false, error: "no" } }),
       );
       await pill(page, "send").click();
@@ -123,7 +123,7 @@ describe("default toolbar", () => {
       await ui(page, ".pin").click();
       await field(page).fill("second");
       await ui(page, '[data-a="add"]').click();
-      await page.unroute("**/nitpick/rounds");
+      await page.unroute("**/nitpick/send");
       await pill(page, "send").click();
       await ui(page, ".pill .done").waitFor();
       assert.match((await cli(["read", id], box.env)).stdout, /second/);

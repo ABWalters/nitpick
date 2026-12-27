@@ -181,7 +181,7 @@ fb.comment({ kind: "change", anchor, body: "Make this heading shorter" });
 fb.answer("density", ["compact"]); // a question, by its name
 fb.reply(threadId, "Done");
 fb.resolve(threadId);
-const result = await fb.send(); // { ok: true, round } or { ok: false, error }
+const result = await fb.send(); // { ok: true, round, agentWaiting } or { ok: false, error }
 await fb.send({ report: { text: "Picked B", data: { choice: "B" } } }); // a report alone is a Send
 await fb.copy(); // unsent comments, or else the last round
 const known = fb.fromElement(element); // an anchor for a part you already have
@@ -201,7 +201,12 @@ at its next check.
 
 `send({ report })` keeps a `text` and optional JSON `data` with the round. The report may be the only
 thing sent. nitpick stores it, prints it in `nitpick read` and never reads the data. A report is
-limited to 256 KiB as JSON, and a larger one is refused.
+limited to 256 KiB as JSON, and a larger one is refused. One report waits at a time: a new one
+replaces a report not sent yet. A Send made while another is in flight is queued after it, so no
+report is dropped. The toolbar's own Send button carries no report; only `send({ report })` does.
+
+`send()` result `agentWaiting` is true when an agent was blocked in `nitpick wait` when the Send
+arrived, so that agent has the round now.
 
 `fb.draw()` starts a drawing on the page. The reviewer draws with a mouse, pen or finger. The
 result is a drawing anchor, which goes into `comment` like any other anchor:
@@ -327,11 +332,12 @@ document.addEventListener("nitpick-reveal", (event) => showSlideAround(event.tar
 ```
 
 - `browser`: types only, for a page's own code: `import type { Nitpick, Snapshot, Report } from
-  "@abwalters/nitpick/browser"`. The page itself loads `/nitpick.js` as shown under
-  [Browser API](#browser-api).
+  "@abwalters/nitpick/browser"`. It also declares `connect()`, the function that `/nitpick.js`
+  provides. The page itself loads `/nitpick.js` as shown under [Browser API](#browser-api).
 
-- `server`: a nitpick server inside your own program, with no `nitpick` command and no shared
-  daemon. Give each run of your app its own `stateDir`, which holds one server at a time.
+- `server`: a nitpick server inside your own program, with no `nitpick` command, no agent socket
+  and no shared daemon. Give each run of your app its own `stateDir`, which holds one server at a
+  time. It returns a `NitpickServer`.
 
 ```js
 import { startNitpick } from "@abwalters/nitpick/server";
@@ -341,21 +347,26 @@ const nitpick = await startNitpick({
   render: (source) => buildPage(source), // asked again on each reload of the latest version
 });
 const page = await nitpick.publish("survey", html); // page.url is the link for the reviewer
-await nitpick.wait(page.id); // resolves when a Send arrives, or when the signal aborts
-const { text } = await nitpick.read(page.id); // the unread rounds, as text
+const { unread } = await nitpick.wait(page.id); // resolves once a Send is in, all its rounds at once
+const { text } = await nitpick.read(page.id); // every unread round, as text
 await nitpick.ack(page.id, 1); // confirms them
 await nitpick.close();
 ```
 
-| Option         | Default              | Meaning                                                                             |
-| -------------- | -------------------- | ----------------------------------------------------------------------------------- |
-| `stateDir`     | (required)           | Folder for this server's files. The agent socket is inside it.                      |
-| `port`         | `"auto"`             | A number, `{ from, to }` for the first free port of a range, or `"auto"`.           |
-| `host`         | `127.0.0.1`          | Address to listen on. Anything else exposes the server to that network.             |
-| `allowedHosts` | none                 | Host names that requests may carry, besides the loopback names and the link's host. |
-| `publicUrl`    | the loopback address | Address that links use. Your own proxy must serve it.                               |
-| `maxPageBytes` | 5 MiB                | Largest page that `publish` accepts.                                                |
-| `render`       | none                 | Gives the current HTML of a source. See below.                                      |
+`wait` rejects when its signal aborts or when `close()` runs. `read` returns every unread round, so
+it has no `remaining` to loop on. `ack` through a round that is already confirmed does nothing. After
+`close()`, every call rejects. `close()` keeps answering pages for about 1.5 seconds, so a reviewer
+still sees the last confirmations.
+
+| Option         | Default            | Meaning                                                                                                                                                     |
+| -------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateDir`     | (required)         | Folder for this server's files.                                                                                                                             |
+| `port`         | `"auto"`           | A number, `{ from, to }` for the first free port of a range, or `"auto"`.                                                                                   |
+| `host`         | `127.0.0.1`        | Address to listen on. Any other address serves pages over plain HTTP, so the token in each link is the only protection. Use it only on a network you trust. |
+| `allowedHosts` | none               | Host names that requests may carry, besides the loopback names and the link's host. A port given with a name is ignored.                                    |
+| `publicUrl`    | the listen address | Address that links use. Your own proxy must serve it. A wildcard host (`0.0.0.0`, `::`) gives loopback links.                                               |
+| `maxPageBytes` | 5 MiB              | Largest page that `publish` accepts.                                                                                                                        |
+| `render`       | none               | Gives the current HTML of a source. See below.                                                                                                              |
 
 `publish(source, html)` makes a session the first time it sees a source. After that, changed HTML
 becomes a new version under the same link, and unchanged HTML adds none. When the reviewer loads the

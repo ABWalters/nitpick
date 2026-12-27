@@ -4,7 +4,7 @@ import { MAX_BODY_CHARS } from "../core/session.js";
 import type { RoundEntry } from "../core/session.js";
 import { MAX_POINTS_PER_STROKE, MAX_STROKES, MAX_TOUCHES } from "../core/drawing.js";
 import { ServiceError } from "./errors.js";
-import { MAX_PICTURE_BODY_BYTES, MAX_PICTURE_BYTES } from "./limits.js";
+import { MAX_PICTURE_BODY_BYTES, MAX_PICTURE_BYTES, MAX_SEND_ROUNDS } from "./limits.js";
 
 const text = (max: number) => z.string().check(z.maxLength(max));
 const id = z.string().check(z.regex(/^[A-Za-z0-9_-]{8,64}$/));
@@ -98,6 +98,24 @@ export function parseRound(value: unknown, at: string): RoundEntry {
     answers: body.answers as RoundEntry["answers"],
     ...(body.report === undefined ? {} : { report: body.report }),
   };
+}
+
+// One Send: its rounds, oldest first. Each round is checked as parseRound checks it.
+export function parseSend(value: unknown, at: string): RoundEntry[] {
+  const parsed = z
+    .object({ rounds: z.array(z.unknown()).check(z.maxLength(MAX_SEND_ROUNDS)) })
+    .safeParse(value);
+  if (!parsed.success || parsed.data.rounds.length === 0) {
+    throw new ServiceError(400, 'the body must be {"rounds": [one or more rounds]}');
+  }
+  return parsed.data.rounds.map((item, index) => {
+    try {
+      return parseRound(item, at);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new ServiceError(400, `round ${index + 1}: ${message}`);
+    }
+  });
 }
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

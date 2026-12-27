@@ -54,6 +54,7 @@ export interface Snapshot {
   // up to `read` was received by the agent. A round above `sent` is not on the server yet.
   rounds: { sent: number; read: number };
   agentWaiting: boolean; // an agent is blocked in `wait` on this session now
+  report: Report | null; // the report the next Send carries; null when there is none
   picking: boolean;
   drawing: DrawingView | null; // a drawing that is open now
   selection: Anchor | null; // the text selected now, if it can be quoted
@@ -63,7 +64,11 @@ export interface SendOptions {
   report?: Report; // text and data the page wants the agent to have; nitpick keeps and prints them
 }
 
-export type SendResult = { ok: true; round: number } | { ok: false; error: string };
+// agentWaiting: an agent was blocked in `wait` on the session when the Send arrived, so it has
+// the round now. The toolbar's Send carries no report; only send({report}) does.
+export type SendResult =
+  | { ok: true; round: number; agentWaiting: boolean }
+  | { ok: false; error: string };
 export type CopyResult = { ok: true; text: string } | { ok: false; text: string; error: string };
 
 export interface Nitpick {
@@ -119,3 +124,7 @@ export type PictureSource = "page" | "sketch";
 export type Located =
   | { status: "available"; target: Element | Range; match?: "exact" | "moved"; hidden?: true }
   | { status: "missing" | "ambiguous" | "unsupported" };
+
+// The toolbar module served at /nitpick.js. It is loaded by the page at run time, not imported, so
+// this declares its shape for the page's own code. The module itself provides the function.
+export declare function connect(): Nitpick;

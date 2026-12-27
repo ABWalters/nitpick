@@ -16,6 +16,7 @@ import { IdleTimer } from "./idle.js";
 import { takeLock, type Lock } from "./lock.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { allowedHosts } from "./security.js";
+import { KeyedLock } from "./keyed-lock.js";
 import type { Context, RenderHook } from "./service.js";
 import { Store } from "./store.js";
 import {
@@ -28,6 +29,7 @@ import {
 
 const SERVER_LOCK = "server.lock";
 const LOOPBACK = "127.0.0.1";
+const WILDCARD = new Set(["0.0.0.0", "::", ""]);
 // tailscale must print this server's https address within this long, or the start fails. A login
 // URL while Serve is not enabled does not count, so this is the limit on waiting for the user.
 const TAILSCALE_READY_MS = 10000;
@@ -40,7 +42,7 @@ export interface RunningServer {
   publicUrl: string | undefined;
   tailscale: boolean;
   timeoutMs: number | undefined; // the idle limit in force, if any
-  socketPath: string;
+  socketPath: string | undefined; // undefined when the server has no agent socket
   context: Context; // what the service functions run on, for a host that calls them directly
   close(): Promise<void>;
 }
@@ -55,6 +57,7 @@ export interface ServerOptions {
   allowedHosts?: string[]; // host names that requests may carry, besides loopback and the link's
   maxPageBytes?: number; // the largest page accepted; 5 MiB when omitted
   render?: RenderHook; // rebuilds a page by its source when its latest version is loaded
+  socket?: boolean; // false: no agent socket, so only the host's own calls reach the server
 }
 
 // What a `wait` that the server ends for its timeout is told. `restart` is the exact flags of the
@@ -108,7 +111,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   const http = createHttpServer();
   const host = options.host ?? LOOPBACK;
   const bound = await listenPort(http, config, used, tailnet, host);
-  const origin = originOf(config.publicUrl, bound, tailnet);
+  const origin = originOf(config.publicUrl, bound, tailnet, host);
   const stop = options.onStop ?? (() => {});
   let agent: AgentSocket | undefined;
   // Runs once the limit passes with no activity. The blocked waits are told first, so they can
@@ -138,14 +141,14 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     implicit: options.implicit === true,
     maxPageBytes: options.maxPageBytes ?? MAX_PAGE_BYTES,
     render: options.render,
-    rebuilding: new Map(),
+    locks: new KeyedLock(),
   };
   http.on("request", createHandler(ctx, allowedHosts(origin, options.allowedHosts ?? []), script));
 
   let serve: TailscaleServe | undefined;
   try {
     if (tailnet) serve = await startTailscaleServe(bound, tailnet, config.stateDir, stop);
-    agent = await startAgentSocket(config.socketPath, ctx);
+    if (options.socket !== false) agent = await startAgentSocket(config.socketPath, ctx);
   } catch (err) {
     await serve?.stop();
     await closeHttp(http);
@@ -153,14 +156,13 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
   }
   // The limit starts now, once the server is up, so a failed start never arms it.
   if (options.timeoutMs !== undefined) idle.raise(options.timeoutMs);
-  const running = agent;
   return {
     port: bound,
     origin,
     publicUrl: ctx.publicUrl,
     tailscale: config.tailscale,
     timeoutMs: idle.limitMs,
-    socketPath: config.socketPath,
+    socketPath: agent === undefined ? undefined : config.socketPath,
     context: ctx,
     async close() {
       // Order matters: the mapping goes first, then the lock, then the socket. A replacement can
@@ -168,7 +170,7 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
       idle.stop();
       await serve?.stop();
       await lock.release();
-      await running.close();
+      await agent?.close();
       await closeHttp(http);
     },
   };
@@ -176,15 +178,19 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
 
 // The address that links use. With --tailscale it is the tailnet name on the server's port. With
 // --public-url it is that address as given, and your own proxy must serve it. Otherwise it is the
-// loopback address.
+// address the server listens on, so a link works from where the server is reached. A wildcard
+// address is reached on loopback.
 export function originOf(
   publicUrl: string | undefined,
   port: number,
   tailnet: string | undefined,
+  host: string,
 ): string {
   if (tailnet) return `https://${tailnet}${port === 443 ? "" : `:${port}`}`;
   if (publicUrl) return publicUrl;
-  return `http://127.0.0.1:${port}`;
+  const reached = WILDCARD.has(host) ? LOOPBACK : host;
+  const shown = reached.includes(":") ? `[${reached}]` : reached;
+  return `http://${shown}:${port}`;
 }
 
 // Listens on the port that the settings name, and returns the port it got. A range takes its first

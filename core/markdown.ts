@@ -12,6 +12,7 @@ export function toMarkdown(
   session: Session,
   rounds: Round[],
   pictureFile: PictureFile = (file) => file,
+  commands = true, // whether each thread names the nitpick reply commands
 ): string {
   if (rounds.length === 0) return "No rounds.";
   const threads = new Map(threadsOf(session).map((t) => [t.id, t]));
@@ -25,7 +26,7 @@ export function toMarkdown(
   for (const [id, ids] of touched) {
     const thread = threads.get(id);
     if (!thread) continue;
-    lines.push("", ...threadSection(session.id, thread, ids, pictureFile));
+    lines.push("", ...threadSection(session.id, thread, ids, pictureFile, commands));
   }
 
   for (const round of rounds) {
@@ -72,6 +73,7 @@ function threadSection(
   thread: Thread,
   postIds: Set<string>,
   pictureFile: PictureFile,
+  commands: boolean,
 ): string[] {
   const firstNew = Math.max(
     0,
@@ -95,6 +97,7 @@ function threadSection(
     lines.push("Earlier conversation:", ...earlier.map(messageLine));
   }
   lines.push("New:", ...fresh.map(messageLine));
+  if (!commands) return lines;
   lines.push(
     "Reply with:",
     `  nitpick reply ${sessionId} ${thread.id} --seen ${seen} "<your reply>"`,

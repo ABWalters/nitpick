@@ -1,10 +1,10 @@
-// A nitpick server run inside another program, with no daemon. A host starts one per page run,
-// with its own state folder, and publishes pages to it. The HTTP routes and the agent socket call
-// the same service functions, so a page and its rounds behave as they do under the nitpick command.
+// A nitpick server run inside another program, with no daemon and no agent socket. A host starts one
+// per page run, with its own state folder, and publishes pages to it. The HTTP routes call the same
+// service functions as the command's socket, so a page and its rounds behave the same way.
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { publicUrlOf, type Settings } from "./config.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
+import { hostNameOf } from "./security.js";
 import { startServer } from "./server.js";
 import {
   ackRounds,
@@ -18,72 +18,82 @@ import {
 
 export type { Published, Unread } from "./service.js";
 
-// Unix socket paths are limited to about 100 bytes on the systems nitpick runs on.
-const MAX_SOCKET_PATH_BYTES = 100;
+// After close() the page server keeps answering this long, so a page can still see what was
+// confirmed just before the close. The page's own refresh runs about every ten seconds.
+const DRAIN_MS = 1500;
 
 export interface NitpickOptions {
   // The folder for this server's files. One server at a time may use it.
   stateDir: string;
   // A port, the first free port of a range, or any free port. Default: any free port.
   port?: number | "auto" | { from: number; to: number };
-  // The address to listen on. Default: 127.0.0.1.
+  // The address to listen on. Default: 127.0.0.1. Any other address serves pages over plain HTTP,
+  // and the page token in each link is then the only protection. Use it on a network you trust.
   host?: string;
-  // Host names that requests may carry, besides the loopback names and the link's own host.
+  // Host names that requests may carry, besides the loopback names and the link's own host. A port
+  // given with a name is ignored.
   allowedHosts?: string[];
-  // The address that links use, such as https://notes.example.test. Default: the loopback address.
+  // The address that links use, such as https://notes.example.test. Your own proxy must serve it.
+  // Default: the address the server listens on (a wildcard host is reached on loopback).
   publicUrl?: string;
   // The largest page that publish accepts. Default: 5 MiB.
   maxPageBytes?: number;
   // Gives the current HTML of a page, by its source. It is called when the latest version is
   // loaded. Changed HTML becomes a new version; unchanged HTML adds none. A throw, or no answer
-  // within 5 seconds, shows the reviewer an error page.
+  // within 5 seconds, shows the reviewer an error page. The message is shown to the reviewer.
   render?: (source: string) => string | Promise<string>;
 }
 
-export interface Nitpick {
+export interface NitpickServer {
   readonly origin: string; // the address that links are built from, with no path
   // Publishes the page of a source. The first call makes its session; later calls add a version
   // under the same link when the HTML changed.
   publish(source: string, html: string): Promise<Published>;
   // Resolves once a round is unread, at once if one is. Rejects when the signal aborts or close runs.
   wait(id: string, options?: { signal?: AbortSignal }): Promise<{ unread: number }>;
-  read(id: string): Promise<Unread>; // the unread rounds, as text; reading does not confirm them
-  ack(id: string, through: number): Promise<void>; // confirms rounds up to round `through`
-  close(): Promise<void>; // ends the waits, then the server
+  // Every unread round, as text. Reading does not confirm them. `remaining` is always 0 here.
+  read(id: string): Promise<Unread>;
+  // Confirms the rounds up to `through`. Confirming what is already confirmed does nothing.
+  ack(id: string, through: number): Promise<void>;
+  close(): Promise<void>; // ends the waits, keeps answering pages briefly, then stops
 }
 
-export async function startNitpick(options: NitpickOptions): Promise<Nitpick> {
+export async function startNitpick(options: NitpickOptions): Promise<NitpickServer> {
   await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
-  const socketPath = join(options.stateDir, "agent.sock");
-  if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH_BYTES) {
-    throw new Error(`the state folder is too long for the agent socket: ${options.stateDir}`);
-  }
   const server = await startServer(
     {
       stateDir: options.stateDir,
-      socketPath,
+      socketPath: "",
       publicUrl: options.publicUrl === undefined ? undefined : publicUrlOf(options.publicUrl),
       tailscale: false,
       ...portSettings(options.port),
     },
     {
       host: options.host,
-      allowedHosts: options.allowedHosts,
+      allowedHosts: (options.allowedHosts ?? []).map(hostNameOf),
       maxPageBytes: options.maxPageBytes ?? MAX_PAGE_BYTES,
       render: options.render,
+      socket: false,
     },
   );
   const ctx = server.context;
   const waits = new Set<(error: Error) => void>();
+  let closed = false;
+
+  const open = (): void => {
+    if (closed) throw new Error("the nitpick server is closed");
+  };
 
   return {
     origin: server.origin,
     publish: async (source, html) => {
+      open();
       if (source === "") throw new Error("the source must be a name for the page, not empty");
       return publishSource(ctx, source, html);
     },
     wait(id, { signal } = {}) {
       return new Promise((resolve, reject) => {
+        open();
         requireSession(ctx, id);
         if (signal?.aborted) return reject(new Error("the wait was cancelled"));
         let stop = () => {};
@@ -106,10 +116,21 @@ export async function startNitpick(options: NitpickOptions): Promise<Nitpick> {
         stop = whenUnread(ctx, id, (count) => finish(() => resolve({ unread: count })));
       });
     },
-    read: async (id) => unread(ctx, id),
-    ack: (id, through) => ackRounds(ctx, id, through),
+    read: async (id) => {
+      open();
+      return unread(ctx, id, { all: true, commands: false });
+    },
+    ack: async (id, through) => {
+      open();
+      const { session } = requireSession(ctx, id);
+      if (through <= session.ackedThrough) return;
+      await ackRounds(ctx, id, through);
+    },
     async close() {
+      if (closed) return;
+      closed = true;
       for (const cancel of [...waits]) cancel(new Error("the nitpick server closed"));
+      await new Promise((resolve) => setTimeout(resolve, DRAIN_MS));
       await server.close();
     },
   };

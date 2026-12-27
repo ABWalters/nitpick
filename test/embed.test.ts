@@ -5,18 +5,20 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { startNitpick, type Nitpick } from "../node/embed.js";
+import { startNitpick, type NitpickServer } from "../node/embed.js";
 import { http } from "./support.js";
 
 const PAGE = `<!doctype html><html><head><title>Board</title></head>
 <body><h1>Board</h1></body></html>`;
 
-async function start(options: Partial<Parameters<typeof startNitpick>[0]> = {}): Promise<Nitpick> {
+async function start(
+  options: Partial<Parameters<typeof startNitpick>[0]> = {},
+): Promise<NitpickServer> {
   const dir = await mkdtemp(join(tmpdir(), "nitpick-embed-"));
   return startNitpick({ stateDir: join(dir, "state"), ...options });
 }
 
-function portOf(nitpick: Nitpick): number {
+function portOf(nitpick: NitpickServer): number {
   return Number(new URL(nitpick.origin).port);
 }
 
@@ -163,4 +165,70 @@ test("a wait ends when its signal aborts, and an open wait is refused when the s
   );
   await nitpick.close();
   assert.match(await open, /closed/);
+});
+
+test("concurrent first publishes of one source make one session", async () => {
+  const nitpick = await start();
+  try {
+    const [a, b] = await Promise.all([
+      nitpick.publish("board", PAGE),
+      nitpick.publish("board", PAGE),
+    ]);
+    assert.equal(a.id, b.id);
+  } finally {
+    await nitpick.close();
+  }
+});
+
+test("a multi-round Send is stored whole, and a waiter wakes once with all of it", async () => {
+  const nitpick = await start();
+  try {
+    const page = await nitpick.publish("board", PAGE);
+    const waiting = nitpick.wait(page.id);
+    const body = {
+      rounds: [
+        { id: "round00011", revision: 1, posts: [], answers: [], report: { text: "first" } },
+        { id: "round00012", revision: 1, posts: [], answers: [], report: { text: "second" } },
+      ],
+    };
+    const sent = await http(
+      portOf(nitpick),
+      "POST",
+      `/s/${tokenOf(page.url)}/nitpick/send`,
+      JSON.stringify(body),
+      {
+        "Content-Type": "application/json",
+      },
+    );
+    assert.equal(sent.status, 201, sent.body);
+    assert.equal((await waiting).unread, 2);
+    const read = await nitpick.read(page.id);
+    assert.equal(read.rounds.length, 2);
+    assert.match(read.text, /first/);
+    assert.match(read.text, /second/);
+    assert.doesNotMatch(read.text, /nitpick reply/);
+  } finally {
+    await nitpick.close();
+  }
+});
+
+test("ack with nothing unread does nothing, and calls after close reject", async () => {
+  const nitpick = await start();
+  const page = await nitpick.publish("board", PAGE);
+  await nitpick.ack(page.id, 0);
+  await nitpick.close();
+  await assert.rejects(nitpick.publish("other", PAGE), /closed/);
+  await assert.rejects(nitpick.read(page.id), /closed/);
+});
+
+test("a server on a wildcard host gives links that work on loopback", async () => {
+  const nitpick = await start({ host: "0.0.0.0" });
+  try {
+    assert.match(nitpick.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const page = await nitpick.publish("board", PAGE);
+    const res = await http(portOf(nitpick), "GET", `/s/${tokenOf(page.url)}/`, undefined);
+    assert.equal(res.status, 200);
+  } finally {
+    await nitpick.close();
+  }
 });

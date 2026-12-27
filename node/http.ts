@@ -8,13 +8,14 @@
 //   GET  /s/<token>/<file>                    a file published with the latest revision
 //   GET  /s/<token>/v/<n>/<file>              a file published with revision n
 //   GET  /s/<token>/nitpick/session           the session, and whether an agent is waiting, as JSON
-//   POST /s/<token>/nitpick/rounds            one Send, as JSON
+//   POST /s/<token>/nitpick/send              one Send: {"rounds": [...]}, stored all or none
+//   POST /s/<token>/nitpick/rounds            one round, as JSON
 //   POST /s/<token>/nitpick/pictures          one drawing picture, as JSON {"png": base64}
 //   GET  /s/<token>/nitpick/pictures/<file>   a saved drawing picture, as PNG
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { assetPath, contentType } from "./publish.js";
-import { MAX_PICTURE_BODY_BYTES, MAX_ROUND_BODY_BYTES } from "./limits.js";
-import { parsePicture, parseRound } from "./wire.js";
+import { MAX_PICTURE_BODY_BYTES, MAX_ROUND_BODY_BYTES, MAX_SEND_BODY_BYTES } from "./limits.js";
+import { parsePicture, parseRound, parseSend } from "./wire.js";
 import { refuse } from "./security.js";
 import { rebuildFailedPage } from "./page.js";
 import { rebuildLatest } from "./rebuild.js";
@@ -25,7 +26,7 @@ import {
   picture,
   requireToken,
   savePicture,
-  sendRound,
+  sendRounds,
   ServiceError,
   sessionFor,
 } from "./service.js";
@@ -36,6 +37,7 @@ const BARE = new RegExp(`^/s/(${TOKEN})$`);
 const LATEST_PAGE = new RegExp(`^/s/(${TOKEN})/$`);
 const VERSION_PAGE = new RegExp(`^/s/(${TOKEN})/v/(\\d+)/$`);
 const SESSION = new RegExp(`^/s/(${TOKEN})/nitpick/session$`);
+const SEND = new RegExp(`^/s/(${TOKEN})/nitpick/send$`);
 const ROUNDS = new RegExp(`^/s/(${TOKEN})/nitpick/rounds$`);
 const PICTURES = new RegExp(`^/s/(${TOKEN})/nitpick/pictures$`);
 const PICTURE = new RegExp(`^/s/(${TOKEN})/nitpick/pictures/([a-f0-9]{64}\\.png)$`);
@@ -105,16 +107,29 @@ async function handle(
     const found = sessionFor(ctx, session[1] ?? "");
     return json(res, 200, { ok: true, session: found, waiting: ctx.hub.listening(found.id) });
   }
+  const sendMatch = SEND.exec(url.pathname);
+  if (sendMatch && method === "POST") {
+    ctx.idle.touch(); // a Send
+    const at = new Date().toISOString();
+    const entries = parseSend(parseJson(await readBody(req, MAX_SEND_BODY_BYTES)), at);
+    const sent = await sendRounds(ctx, sendMatch[1] ?? "", entries);
+    const fresh = sent.rounds.some((round) => !round.duplicate);
+    return json(res, fresh ? 201 : 200, {
+      ok: true,
+      rounds: sent.rounds,
+      agentWaiting: sent.agentWaiting,
+    });
+  }
   const rounds = ROUNDS.exec(url.pathname);
   if (rounds && method === "POST") {
     ctx.idle.touch(); // a Send
     const at = new Date().toISOString();
     const entry = parseRound(parseJson(await readBody(req, MAX_ROUND_BODY_BYTES)), at);
-    const sent = await sendRound(ctx, rounds[1] ?? "", entry);
-    return json(res, sent.duplicate ? 200 : 201, {
+    const [sent] = (await sendRounds(ctx, rounds[1] ?? "", [entry])).rounds;
+    return json(res, sent?.duplicate ? 200 : 201, {
       ok: true,
-      round: sent.round,
-      duplicate: sent.duplicate,
+      round: sent?.round,
+      duplicate: sent?.duplicate,
     });
   }
   const pictures = PICTURES.exec(url.pathname);

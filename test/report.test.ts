@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { chromium, type Browser, type Page } from "playwright-core";
 import type { Nitpick as Browsing, SendResult } from "../browser/types.js";
-import { startNitpick, type Nitpick } from "../node/embed.js";
+import { startNitpick, type NitpickServer } from "../node/embed.js";
 
 const SURVEY = `<!doctype html><html data-nitpick-ui="none"><head><title>Survey</title></head>
 <body><h1>Survey</h1>
@@ -16,7 +16,7 @@ const SURVEY = `<!doctype html><html data-nitpick-ui="none"><head><title>Survey<
 
 describe("a page's own UI", () => {
   let browser: Browser;
-  let server: Nitpick;
+  let server: NitpickServer;
   let page: Page;
   let id: string;
 
@@ -49,7 +49,7 @@ describe("a page's own UI", () => {
     assert.match(refused.ok ? "" : refused.error, /larger than 256 KiB/);
 
     const sent = await send({ report: { text: "Picked B", data: { choice: "B" } } });
-    assert.deepEqual(sent, { ok: true, round: 1 });
+    assert.deepEqual(sent, { ok: true, round: 1, agentWaiting: false });
     assert.match((await server.read(id)).text, /Report \(round 1\): Picked B/);
   });
 
@@ -74,7 +74,11 @@ describe("a page's own UI", () => {
     );
     assert.equal(seen, true);
 
-    assert.deepEqual(await send({ report: { text: "Second" } }), { ok: true, round: 2 });
+    assert.deepEqual(await send({ report: { text: "Second" } }), {
+      ok: true,
+      round: 2,
+      agentWaiting: true,
+    });
     assert.equal((await waiting).unread, 1);
   });
 });

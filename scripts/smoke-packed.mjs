@@ -49,7 +49,7 @@ import { describeAnchor, formatComments, MAX_BODY_CHARS } from "@abwalters/nitpi
 import type { Anchor, Comment, Kind, Ref } from "@abwalters/nitpick/core";
 import type { AnchorOptions as Options } from "@abwalters/nitpick/anchors";
 // Type-only, so the bundle keeps no server code: the server entry is checked by its types.
-import type { startNitpick, Nitpick as Server } from "@abwalters/nitpick/server";
+import type { startNitpick, NitpickServer as Server } from "@abwalters/nitpick/server";
 import type { Nitpick, Report, Snapshot } from "@abwalters/nitpick/browser";
 
 const options: Options = { authoredAttribute: "data-smoke-id", excluded: ".smoke-ui" };

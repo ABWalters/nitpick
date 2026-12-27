@@ -3,7 +3,7 @@
 // agent socket, and starts that server first when none runs.
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { request, type Reply } from "./client.js";
 import {
   defaultsFor,
@@ -20,6 +20,7 @@ import { formatDuration, parseDuration } from "./duration.js";
 import { ensureServer, stopRunning, type Running } from "./launch.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { startServer } from "./server.js";
+import { takeLock } from "./lock.js";
 import { reclaimOrphanServe } from "./tailscale.js";
 import { hashPage, recordSource, sourceOf } from "./sources.js";
 import { VERSION } from "./version.js";
@@ -220,12 +221,27 @@ async function serve(args: Parsed): Promise<number> {
 async function stop(): Promise<number> {
   const paths = pathsFrom(process.env);
   const stopped = await stopRunning(paths);
+  if (!stopped && (await lockHeld(paths.stateDir))) {
+    console.error(
+      `nitpick: a server that runs inside a program holds ${paths.stateDir}. It has no agent ` +
+        "socket, so this command cannot stop it. Stop it in that program.",
+    );
+    return 1;
+  }
   console.log(stopped ? "Stopped the nitpick server." : "No nitpick server is running.");
   const ended = await reclaimOrphanServe(paths.stateDir);
   if (ended !== undefined) {
     console.log(`Ended the tailscale serve on port ${ended} that a killed server left behind.`);
   }
   return 0;
+}
+
+// Whether a live process holds the state folder's server lock.
+async function lockHeld(stateDir: string): Promise<boolean> {
+  const lock = await takeLock(join(stateDir, "server.lock"));
+  if (lock === undefined) return true;
+  await lock.release();
+  return false;
 }
 
 async function open(args: Parsed): Promise<number> {

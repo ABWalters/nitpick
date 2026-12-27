@@ -33,7 +33,8 @@ export async function fetchSession(
   return { session: body.session, waiting: body.waiting === true };
 }
 
-export interface SendBody {
+// One round of a Send, as the server takes it.
+export interface SendRound {
   id: string;
   revision: number;
   posts: Round["posts"];
@@ -42,26 +43,29 @@ export interface SendBody {
 }
 
 export type SendOutcome =
-  | { ok: true; round: number }
+  | { ok: true; round: number; agentWaiting: boolean }
   | { ok: false; error: string; status: number };
 
-export async function postRound(ends: Endpoints, body: SendBody): Promise<SendOutcome> {
+// Posts every round of one Send in a single request: the server stores all of them or none.
+export async function postSend(ends: Endpoints, rounds: SendRound[]): Promise<SendOutcome> {
   try {
-    const res = await fetch(new URL("rounds", ends.api), {
+    const res = await fetch(new URL("send", ends.api), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ rounds }),
       cache: "no-store",
     });
     const reply = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
-      round?: number;
+      rounds?: { round: number }[];
+      agentWaiting?: boolean;
       error?: string;
     };
-    if (!res.ok || !reply.ok || typeof reply.round !== "number") {
+    const last = reply.rounds?.at(-1)?.round;
+    if (!res.ok || !reply.ok || typeof last !== "number") {
       return { ok: false, error: reply.error ?? `HTTP ${res.status}`, status: res.status };
     }
-    return { ok: true, round: reply.round };
+    return { ok: true, round: last, agentWaiting: reply.agentWaiting === true };
   } catch {
     return { ok: false, error: "the network is unavailable", status: 0 };
   }

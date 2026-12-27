@@ -8,6 +8,7 @@ import type { Round, Session } from "../core/types.js";
 import { ServiceError } from "./errors.js";
 import type { Hub } from "./hub.js";
 import type { IdleTimer } from "./idle.js";
+import { KeyedLock } from "./keyed-lock.js";
 import { MAX_ASSET_BYTES, MAX_ASSET_FILES, READ_LIMIT_BYTES } from "./limits.js";
 import { injectScript, titleOf } from "./page.js";
 import { checkPage, mebibytes, type AssetFile } from "./publish.js";
@@ -28,7 +29,7 @@ export interface Context {
   tailscale: boolean; // whether the server runs tailscale serve for itself
   maxPageBytes: number; // the largest page a publish accepts
   render: RenderHook | undefined; // rebuilds a page by its source when its latest version is loaded
-  rebuilding: Map<string, Promise<void>>; // the rebuild in progress per session; they run in turn
+  locks: KeyedLock; // one job at a time per source and per session: publishes, versions, rebuilds
 }
 
 // The HTML of a page, from the host that published it. It is asked for when the latest version is
@@ -68,19 +69,19 @@ export async function publish(
 }
 
 // Publishes the page of a source: the first time it makes a session. After that a changed page is a
-// new revision under the same link, and an unchanged page is not stored again.
-export async function publishSource(
-  ctx: Context,
-  source: string,
-  html: string,
-): Promise<Published> {
-  const known = ctx.store.bySource(source);
-  if (!known) return publish(ctx, html, [], source);
-  const latest = known.session.revisions.at(-1);
-  if (latest !== undefined && latest.sha256 === sha256(html)) {
-    return { ...pageInfo(ctx, known), warnings: [] };
-  }
-  return publishRevision(ctx, known.session.id, html, []);
+// new revision under the same link, and an unchanged page is not stored again. Publishes of one
+// source run one at a time, so two first calls cannot make two sessions.
+export function publishSource(ctx: Context, source: string, html: string): Promise<Published> {
+  return ctx.locks.run(`source:${source}`, async () => {
+    const known = ctx.store.bySource(source);
+    if (!known) return publish(ctx, html, [], source);
+    if (sha256Of(known) === sha256(html)) return { ...pageInfo(ctx, known), warnings: [] };
+    return publishRevision(ctx, known.session.id, html, []);
+  });
+}
+
+function sha256Of(stored: Stored): string | undefined {
+  return stored.session.revisions.at(-1)?.sha256;
 }
 
 function pageInfo(ctx: Context, stored: Stored): Omit<Published, "warnings"> {
@@ -93,16 +94,38 @@ function pageInfo(ctx: Context, stored: Stored): Omit<Published, "warnings"> {
 }
 
 // Stores the page as the next revision of an existing session. The link does not change.
-export async function publishRevision(
+export function publishRevision(
   ctx: Context,
   id: string,
   html: string,
   files: AssetFile[],
 ): Promise<Published> {
-  const stored = requireSession(ctx, id);
-  const { warnings } = preparePage(ctx, html, files);
-  const revision = await ctx.store.addRevision(stored, html, files, new Date().toISOString());
-  return { ...pageInfo(ctx, stored), revision, warnings };
+  return ctx.locks.run(`session:${id}`, async () => {
+    const stored = requireSession(ctx, id);
+    const { warnings } = preparePage(ctx, html, files);
+    const revision = await ctx.store.addRevision(stored, html, files, new Date().toISOString());
+    return { ...pageInfo(ctx, stored), revision, warnings };
+  });
+}
+
+// The revision a rebuild stores, when the HTML differs from the latest revision. Runs under the
+// session's lock, so the comparison and the store cannot interleave with another version.
+export function versionIfChanged(
+  ctx: Context,
+  id: string,
+  html: string,
+): Promise<{ stored: boolean }> {
+  return ctx.locks.run(`session:${id}`, async () => {
+    const stored = requireSession(ctx, id);
+    if (sha256Of(stored) === sha256(html)) return { stored: false };
+    await publishRevisionLocked(ctx, stored, html);
+    return { stored: true };
+  });
+}
+
+async function publishRevisionLocked(ctx: Context, stored: Stored, html: string): Promise<void> {
+  preparePage(ctx, html, []);
+  await ctx.store.addRevision(stored, html, [], new Date().toISOString());
 }
 
 function preparePage(ctx: Context, html: string, files: AssetFile[]): { warnings: string[] } {
@@ -175,6 +198,11 @@ export interface Sent {
   duplicate: boolean;
 }
 
+export interface SentRounds {
+  rounds: Sent[]; // one per round of the Send, in order
+  agentWaiting: boolean; // an agent was blocked in `wait` on the session when the Send arrived
+}
+
 // Stores a drawing's picture. Returns the file name the round must refer to.
 export async function savePicture(ctx: Context, token: string, bytes: Buffer): Promise<string> {
   const stored = requireToken(ctx, token);
@@ -187,25 +215,39 @@ export async function picture(ctx: Context, token: string, file: string): Promis
   return ctx.store.readPicture(stored, file);
 }
 
-// Stores a Send from the page. A round id already stored changes nothing.
-export async function sendRound(ctx: Context, token: string, entry: RoundEntry): Promise<Sent> {
+// Stores one Send from the page: its rounds, in order, all or none. A round id already stored changes
+// nothing. The waiters are woken once, after the last round is stored, so no agent reads half a Send.
+export async function sendRounds(
+  ctx: Context,
+  token: string,
+  entries: RoundEntry[],
+): Promise<SentRounds> {
   const stored = requireToken(ctx, token);
   // The pictures are checked first, because that waits on the disk. Nothing below awaits before the
   // commit, so no reply, ack or other round can change the session in between and be overwritten.
-  for (const post of entry.posts) {
-    if (post.do !== "start" || post.anchor.type !== "drawing") continue;
-    const file = post.anchor.picture.file;
-    if (!(await ctx.store.hasPicture(stored, file))) {
-      throw new ServiceError(400, `the picture ${file} was not saved; save the drawing again`);
+  for (const entry of entries) {
+    for (const post of entry.posts) {
+      if (post.do !== "start" || post.anchor.type !== "drawing") continue;
+      const file = post.anchor.picture.file;
+      if (!(await ctx.store.hasPicture(stored, file))) {
+        throw new ServiceError(400, `the picture ${file} was not saved; save the drawing again`);
+      }
     }
   }
-  const result = accept(stored.session, entry);
-  if (!result.ok) throw new ServiceError(400, result.error);
-  const { session, round, duplicate } = result.value;
-  if (duplicate) return { round: round.n, duplicate: true };
-  await ctx.store.commit(stored, session);
-  ctx.hub.notify(session.id);
-  return { round: round.n, duplicate: false };
+  let session = stored.session;
+  const sent: Sent[] = [];
+  for (const entry of entries) {
+    const result = accept(session, entry);
+    if (!result.ok) throw new ServiceError(400, result.error);
+    session = result.value.session;
+    sent.push({ round: result.value.round.n, duplicate: result.value.duplicate });
+  }
+  const agentWaiting = ctx.hub.listening(stored.session.id);
+  if (session !== stored.session) {
+    await ctx.store.commit(stored, session);
+    ctx.hub.notify(session.id);
+  }
+  return { rounds: sent, agentWaiting };
 }
 
 export interface AgentReply {
@@ -247,15 +289,23 @@ export interface Unread {
   text: string; // what the agent reads for these rounds
 }
 
-// The oldest unconfirmed rounds that fit in one read. Reading does not confirm them.
-export function unread(ctx: Context, id: string): Unread {
+export interface ReadOptions {
+  // The embedded server returns every unread round: its caller has no `remaining` loop. The command
+  // returns the oldest rounds that fit in one read.
+  all?: boolean;
+  // The command names its own `nitpick reply` lines. Without them, the text has no such lines.
+  commands?: boolean;
+}
+
+// The oldest unconfirmed rounds (all of them with `all`). Reading does not confirm them.
+export function unread(ctx: Context, id: string, options: ReadOptions = {}): Unread {
   const stored = requireSession(ctx, id);
   const pending = pendingRounds(stored.session);
   const picked: Round[] = [];
   let bytes = 0;
   for (const round of pending) {
     const size = Buffer.byteLength(JSON.stringify(round));
-    if (picked.length > 0 && bytes + size > READ_LIMIT_BYTES) break;
+    if (!options.all && picked.length > 0 && bytes + size > READ_LIMIT_BYTES) break;
     picked.push(round);
     bytes += size;
   }
@@ -265,7 +315,7 @@ export function unread(ctx: Context, id: string): Unread {
     rounds: picked,
     remaining: pending.length - picked.length,
     lastRound: picked.at(-1)?.n ?? 0,
-    text: toMarkdown(stored.session, picked, pictureFileOf(ctx, stored)),
+    text: toMarkdown(stored.session, picked, pictureFileOf(ctx, stored), options.commands ?? true),
   };
 }
 
