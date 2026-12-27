@@ -134,12 +134,14 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
   };
 
   // Starts at once: from here no call is accepted and no page can write. Only reads still answer,
-  // for the drain.
+  // for the drain. Then the stores already running finish, and no render can store one afterwards,
+  // so the folder is released with nothing still writing to it.
   async function shutDown(): Promise<void> {
     closed = true;
     ctx.closing = true;
     for (const cancel of [...waits]) cancel(new Error("the nitpick server closed"));
     await new Promise((resolve) => setTimeout(resolve, DRAIN_MS));
+    await ctx.locks.settled();
     await server.close();
   }
 }

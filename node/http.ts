@@ -8,7 +8,8 @@
 //   GET  /s/<token>/<file>                    a file published with the latest revision
 //   GET  /s/<token>/v/<n>/<file>              a file published with revision n
 //   GET  /s/<token>/nitpick/session           the session, and whether an agent is waiting, as JSON
-//   POST /s/<token>/nitpick/send              one Send: {"rounds": [...]}, stored all or none
+//   POST /s/<token>/nitpick/send              one request of a Send: {"rounds": [...], "last": bool},
+//                                             stored all or none; only a last request wakes a waiter
 //   POST /s/<token>/nitpick/rounds            one round, as JSON
 //   POST /s/<token>/nitpick/pictures          one drawing picture, as JSON {"png": base64}
 //   GET  /s/<token>/nitpick/pictures/<file>   a saved drawing picture, as PNG
@@ -114,8 +115,8 @@ async function handle(
   if (sendMatch && method === "POST") {
     ctx.idle.touch(); // a Send
     const at = new Date().toISOString();
-    const entries = parseSend(parseJson(await readBody(req, MAX_SEND_BODY_BYTES)), at);
-    const sent = await sendRounds(ctx, sendMatch[1] ?? "", entries);
+    const { entries, last } = parseSend(parseJson(await readBody(req, MAX_SEND_BODY_BYTES)), at);
+    const sent = await sendRounds(ctx, sendMatch[1] ?? "", entries, last);
     const fresh = sent.rounds.some((round) => !round.duplicate);
     return json(res, fresh ? 201 : 200, {
       ok: true,
@@ -128,7 +129,7 @@ async function handle(
     ctx.idle.touch(); // a Send
     const at = new Date().toISOString();
     const entry = parseRound(parseJson(await readBody(req, MAX_ROUND_BODY_BYTES)), at);
-    const [sent] = (await sendRounds(ctx, rounds[1] ?? "", [entry])).rounds;
+    const [sent] = (await sendRounds(ctx, rounds[1] ?? "", [entry], true)).rounds;
     return json(res, sent?.duplicate ? 200 : 201, {
       ok: true,
       round: sent?.round,

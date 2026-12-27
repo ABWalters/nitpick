@@ -16,4 +16,9 @@ export class KeyedLock {
     });
     return result;
   }
+
+  // Resolves once every job queued so far has finished, for any key.
+  async settled(): Promise<void> {
+    while (this.#tails.size > 0) await Promise.all([...this.#tails.values()]);
+  }
 }

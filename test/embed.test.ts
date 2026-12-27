@@ -276,3 +276,81 @@ test("a render that finishes after a newer publish does not overwrite it", async
     await nitpick.close();
   }
 });
+
+test("a Send split into requests wakes the agent only with the last one", async () => {
+  const nitpick = await start();
+  try {
+    const page = await nitpick.publish("board", PAGE);
+    const port = portOf(nitpick);
+    const path = `/s/${tokenOf(page.url)}/nitpick/send`;
+    const round = (n: number) => ({
+      id: `round${String(n).padStart(5, "0")}`,
+      revision: 1,
+      posts: [],
+      answers: [],
+      report: { text: `note ${n}` },
+    });
+    const post = (rounds: unknown[], last: boolean) =>
+      http(port, "POST", path, JSON.stringify({ rounds, last }), {
+        "Content-Type": "application/json",
+      });
+
+    let woke = false;
+    const waiting = nitpick.wait(page.id).then((result) => {
+      woke = true;
+      return result;
+    });
+    const first = await post(
+      Array.from({ length: 100 }, (_, i) => round(i + 1)),
+      false,
+    );
+    assert.equal(first.status, 201, first.body);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(woke, false, "the agent must not wake before the last request");
+
+    const second = await post([round(101)], true);
+    assert.equal(second.status, 201, second.body);
+    assert.equal((await waiting).unread, 101);
+
+    const tooMany = await post(
+      Array.from({ length: 101 }, (_, i) => round(i + 200)),
+      true,
+    );
+    assert.equal(tooMany.status, 400);
+  } finally {
+    await nitpick.close();
+  }
+});
+
+test("a render still running at close stores nothing once the server has closed", async () => {
+  const stateDir = join(await mkdtemp(join(tmpdir(), "nitpick-close-")), "state");
+  let started = () => {};
+  const begun = new Promise<void>((resolve) => (started = resolve));
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const nitpick = await startNitpick({
+    stateDir,
+    render: async () => {
+      started();
+      await gate;
+      return PAGE.replace("Board", "Beta");
+    },
+  });
+  const page = await nitpick.publish("board", PAGE.replace("Board", "Alpha"));
+  const loading = http(portOf(nitpick), "GET", `/s/${tokenOf(page.url)}/`, undefined).catch(
+    () => undefined,
+  );
+  await begun;
+  await nitpick.close();
+  release();
+  await loading;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  // The same folder, reopened: the Alpha page is still the latest, so publishing it again adds nothing.
+  const again = await startNitpick({ stateDir });
+  try {
+    assert.equal((await again.publish("board", PAGE.replace("Board", "Alpha"))).revision, 1);
+  } finally {
+    await again.close();
+  }
+});

@@ -20,7 +20,14 @@ import { pickElement, type Pick } from "./pick.js";
 import { showInk } from "./draw/live.js";
 import { startDrawing } from "./draw/session.js";
 import { splitIntoRounds } from "./outbox.js";
-import { endpoints, fetchSession, postPicture, postSend, type Endpoints } from "./net.js";
+import {
+  batchesOf,
+  endpoints,
+  fetchSession,
+  postPicture,
+  postSend,
+  type Endpoints,
+} from "./net.js";
 import {
   loadLocal,
   saveLocal,
@@ -369,20 +376,26 @@ function create(ends: Endpoints): Nitpick {
     sendError = null;
     sendRejected = false;
     emit();
-    let result: Extract<SendResult, { ok: true }>;
+    let result: Extract<SendResult, { ok: true }> | undefined;
     try {
-      const outcome = await postSend(ends, batch);
-      if (!outcome.ok) {
-        sendError = outcome.error;
-        // Only these answers mean the round was not stored. Anything else may have lost the reply.
-        sendRejected = outcome.status === 400 || outcome.status === 413;
-        return { ok: false, error: outcome.error };
+      // One request per batch, in order. Each batch the server took leaves the outbox at once, so a
+      // failure later on retries only what is still unsent. Only the last request wakes the agent.
+      const batches = batchesOf(batch);
+      for (const [index, group] of batches.entries()) {
+        const outcome = await postSend(ends, group, index === batches.length - 1);
+        if (!outcome.ok) {
+          sendError = outcome.error;
+          // Only these answers mean the round was not stored. Anything else may have lost the reply.
+          sendRejected = outcome.status === 400 || outcome.status === 413;
+          return { ok: false, error: outcome.error };
+        }
+        const sent = new Set(group.map((o) => o.id));
+        mutate((l) => {
+          l.outbox = l.outbox.filter((o) => !sent.has(o.id));
+        });
+        result = { ok: true, round: outcome.round, agentWaiting: outcome.agentWaiting };
       }
-      const sent = new Set(batch.map((o) => o.id));
-      mutate((l) => {
-        l.outbox = l.outbox.filter((o) => !sent.has(o.id));
-      });
-      result = { ok: true, round: outcome.round, agentWaiting: outcome.agentWaiting };
+      if (result === undefined) throw new Error("the outbox held no batch to send");
       lastSent = result;
     } finally {
       sending = false;

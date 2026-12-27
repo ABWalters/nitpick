@@ -120,6 +120,9 @@ export function versionIfChanged(
   basis: number | undefined,
 ): Promise<{ stored: boolean }> {
   return ctx.locks.run(`session:${id}`, async () => {
+    // A render that ends after close() began is dropped: the folder may already belong to another
+    // server, so nothing may be written to it.
+    if (ctx.closing) return { stored: false };
     const stored = requireSession(ctx, id);
     if (latestRevision(stored.session) !== basis) return { stored: false };
     if (sha256Of(stored) === sha256(html)) return { stored: false };
@@ -226,6 +229,7 @@ export async function sendRounds(
   ctx: Context,
   token: string,
   entries: RoundEntry[],
+  last: boolean, // false: more requests of this Send follow, so no waiter is woken yet
 ): Promise<SentRounds> {
   const stored = requireToken(ctx, token);
   // The pictures are checked first, because that waits on the disk. Nothing below awaits before the
@@ -248,10 +252,10 @@ export async function sendRounds(
     sent.push({ round: result.value.round.n, duplicate: result.value.duplicate });
   }
   const agentWaiting = ctx.hub.listening(stored.session.id);
-  if (session !== stored.session) {
-    await ctx.store.commit(stored, session);
-    ctx.hub.notify(session.id);
-  }
+  if (session !== stored.session) await ctx.store.commit(stored, session);
+  // Woken on the last request even when every round was a duplicate: an earlier request may have
+  // stored its rounds with its answer lost, and then this retry is the one that completes the Send.
+  if (last) ctx.hub.notify(session.id);
   return { rounds: sent, agentWaiting };
 }
 
