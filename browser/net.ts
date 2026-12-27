@@ -1,5 +1,5 @@
 // Calls to the page's own server. The page tells the toolbar where its session lives.
-import type { Round, Session } from "../core/types.js";
+import type { Report, Round, Session } from "../core/types.js";
 
 export interface Endpoints {
   session: string; // the session id
@@ -18,15 +18,19 @@ export function endpoints(): Endpoints | null {
   return { session, revision, api: new URL(`${base}nitpick/`, location.href) };
 }
 
-export async function fetchSession(ends: Endpoints): Promise<Session> {
+// The session, and whether an agent is blocked in `wait` on it now.
+export async function fetchSession(
+  ends: Endpoints,
+): Promise<{ session: Session; waiting: boolean }> {
   const res = await fetch(new URL("session", ends.api), { cache: "no-store" });
   const body = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
     session?: Session;
+    waiting?: boolean;
     error?: string;
   };
   if (!res.ok || !body.ok || !body.session) throw new Error(body.error ?? `HTTP ${res.status}`);
-  return body.session;
+  return { session: body.session, waiting: body.waiting === true };
 }
 
 export interface SendBody {
@@ -34,6 +38,7 @@ export interface SendBody {
   revision: number;
   posts: Round["posts"];
   answers: Round["answers"];
+  report?: Report;
 }
 
 export type SendOutcome =

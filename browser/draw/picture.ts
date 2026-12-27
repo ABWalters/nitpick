@@ -7,8 +7,7 @@ import { domToPng } from "modern-screenshot";
 import { MAX_PICTURE_BYTES, type DrawingDraft } from "../../core/drawing.js";
 import { inkColours } from "../host.js";
 import { paintInk } from "./ink.js";
-
-export type PictureSource = "page" | "sketch";
+import type { PictureSource } from "../types.js";
 
 export interface Picture {
   png: Uint8Array;

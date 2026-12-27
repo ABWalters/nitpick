@@ -1,12 +1,37 @@
 // Pure rules for a session. Each function returns a new session and never changes its input.
 import { drawingProblem } from "./drawing.js";
 import { threadsOf } from "./threads.js";
-import type { Anchor, Answer, Post, Reply, Round, Session } from "./types.js";
+import type { Anchor, Answer, Post, Reply, Report, Round, Session } from "./types.js";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export const MAX_BODY_CHARS = 10_000;
+export const MAX_REPORT_BYTES = 256 * 1024; // the report as JSON, text and data together
 const KINDS = ["question", "change", "note"];
+
+// Why a report cannot be kept, or null. The browser checks with this before it sends, and the
+// server checks again on every round.
+export function reportProblem(report: Report): string | null {
+  if (typeof report.text !== "string") return "the report text must be text";
+  let size: number;
+  try {
+    size = utf8Length(JSON.stringify(report));
+  } catch {
+    return "the report data must be JSON";
+  }
+  if (size > MAX_REPORT_BYTES) return `the report is larger than ${MAX_REPORT_BYTES / 1024} KiB`;
+  return null;
+}
+
+// The UTF-8 length of a string, counted by hand: core has no byte encoder of its own.
+function utf8Length(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
 
 // What the browser sends for one Send. The server adds the round number.
 export type RoundEntry = Omit<Round, "n">;
@@ -125,8 +150,12 @@ function bodyError(body: string): string | null {
 
 // Checks the posts and answers of a round against the thread state so far.
 function checkRound(session: Session, entry: RoundEntry): string | null {
-  if (entry.posts.length + entry.answers.length === 0) {
-    return "the round has no comments or answers";
+  if (entry.posts.length + entry.answers.length === 0 && entry.report === undefined) {
+    return "the round has no comments, answers or report";
+  }
+  if (entry.report !== undefined) {
+    const problem = reportProblem(entry.report);
+    if (problem) return problem;
   }
   const threads = new Set(threadsOf(session).map((t) => t.id));
   const postIds = new Set(rounds(session).flatMap((r) => r.posts.map((p) => p.id)));

@@ -1,6 +1,6 @@
 {
   "name": "@abwalters/nitpick",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "Send feedback on a published HTML page back to the coding agent that made it.",
   "license": "MIT",
   "repository": {
@@ -13,6 +13,7 @@
   "files": [
     "dist/anchors",
     "dist/browser/nitpick.js",
+    "dist/browser/types.d.ts",
     "dist/core",
     "dist/node",
     "skills",
@@ -28,6 +29,13 @@
     "./anchors": {
       "types": "./dist/anchors/index.d.ts",
       "default": "./dist/anchors/index.js"
+    },
+    "./server": {
+      "types": "./dist/node/embed.d.ts",
+      "default": "./dist/node/embed.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/types.d.ts"
     },
     "./package.json": "./package.json"
   },

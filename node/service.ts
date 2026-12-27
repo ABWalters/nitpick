@@ -8,10 +8,10 @@ import type { Round, Session } from "../core/types.js";
 import { ServiceError } from "./errors.js";
 import type { Hub } from "./hub.js";
 import type { IdleTimer } from "./idle.js";
-import { MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_PAGE_BYTES, READ_LIMIT_BYTES } from "./limits.js";
+import { MAX_ASSET_BYTES, MAX_ASSET_FILES, READ_LIMIT_BYTES } from "./limits.js";
 import { injectScript, titleOf } from "./page.js";
-import { checkPage, type AssetFile } from "./publish.js";
-import type { Store, Stored } from "./store.js";
+import { checkPage, mebibytes, type AssetFile } from "./publish.js";
+import { sha256, type Store, type Stored } from "./store.js";
 
 export { ServiceError } from "./errors.js";
 
@@ -26,7 +26,14 @@ export interface Context {
   port: number; // the loopback port the server listens on
   publicUrl: string | undefined; // the address in links, when one was given
   tailscale: boolean; // whether the server runs tailscale serve for itself
+  maxPageBytes: number; // the largest page a publish accepts
+  render: RenderHook | undefined; // rebuilds a page by its source when its latest version is loaded
+  rebuilding: Map<string, Promise<void>>; // the rebuild in progress per session; they run in turn
 }
+
+// The HTML of a page, from the host that published it. It is asked for when the latest version is
+// loaded. It may throw; the reviewer then sees an error page.
+export type RenderHook = (source: string) => string | Promise<string>;
 
 export interface Published {
   id: string;
@@ -37,15 +44,51 @@ export interface Published {
 }
 
 // Stores the page as a new session with revision 1.
-export async function publish(ctx: Context, html: string, files: AssetFile[]): Promise<Published> {
-  const { warnings } = preparePage(html, files);
-  const stored = await ctx.store.create(titleOf(html), html, files, new Date().toISOString());
+export async function publish(
+  ctx: Context,
+  html: string,
+  files: AssetFile[],
+  source?: string,
+): Promise<Published> {
+  const { warnings } = preparePage(ctx, html, files);
+  const stored = await ctx.store.create(
+    titleOf(html),
+    html,
+    files,
+    new Date().toISOString(),
+    source,
+  );
   return {
     id: stored.session.id,
     title: stored.session.title,
     url: pageUrl(ctx, stored),
     revision: 1,
     warnings,
+  };
+}
+
+// Publishes the page of a source: the first time it makes a session. After that a changed page is a
+// new revision under the same link, and an unchanged page is not stored again.
+export async function publishSource(
+  ctx: Context,
+  source: string,
+  html: string,
+): Promise<Published> {
+  const known = ctx.store.bySource(source);
+  if (!known) return publish(ctx, html, [], source);
+  const latest = known.session.revisions.at(-1);
+  if (latest !== undefined && latest.sha256 === sha256(html)) {
+    return { ...pageInfo(ctx, known), warnings: [] };
+  }
+  return publishRevision(ctx, known.session.id, html, []);
+}
+
+function pageInfo(ctx: Context, stored: Stored): Omit<Published, "warnings"> {
+  return {
+    id: stored.session.id,
+    title: stored.session.title,
+    url: pageUrl(ctx, stored),
+    revision: stored.session.revisions.at(-1)?.n ?? 0,
   };
 }
 
@@ -57,20 +100,14 @@ export async function publishRevision(
   files: AssetFile[],
 ): Promise<Published> {
   const stored = requireSession(ctx, id);
-  const { warnings } = preparePage(html, files);
+  const { warnings } = preparePage(ctx, html, files);
   const revision = await ctx.store.addRevision(stored, html, files, new Date().toISOString());
-  return {
-    id,
-    title: stored.session.title,
-    url: pageUrl(ctx, stored),
-    revision,
-    warnings,
-  };
+  return { ...pageInfo(ctx, stored), revision, warnings };
 }
 
-function preparePage(html: string, files: AssetFile[]): { warnings: string[] } {
-  if (Buffer.byteLength(html) > MAX_PAGE_BYTES) {
-    throw new ServiceError(413, "the page is larger than 5 MiB");
+function preparePage(ctx: Context, html: string, files: AssetFile[]): { warnings: string[] } {
+  if (Buffer.byteLength(html) > ctx.maxPageBytes) {
+    throw new ServiceError(413, `the page is larger than ${mebibytes(ctx.maxPageBytes)}`);
   }
   if (files.length > MAX_ASSET_FILES) {
     throw new ServiceError(413, `more than ${MAX_ASSET_FILES} extra files`);
@@ -78,7 +115,7 @@ function preparePage(html: string, files: AssetFile[]): { warnings: string[] } {
   if (files.reduce((sum, file) => sum + file.data.length, 0) > MAX_ASSET_BYTES) {
     throw new ServiceError(413, "the extra files are larger than 20 MiB in total");
   }
-  const check = checkPage(html, files);
+  const check = checkPage(html, files, ctx.maxPageBytes);
   if (check.errors.length > 0) throw new ServiceError(400, check.errors.join("; "));
   return { warnings: check.warnings };
 }
@@ -280,7 +317,34 @@ export function requireSession(ctx: Context, id: string): Stored {
   return stored;
 }
 
-function requireToken(ctx: Context, token: string): Stored {
+// Calls fn once, when the session has unread rounds: at once if it has some, else at the next
+// Send. Returns a function that stops waiting. A blocked wait is what the page shows as "an agent
+// is waiting", so every waiter goes through here.
+export function whenUnread(
+  ctx: Context,
+  id: string,
+  fn: (unread: number, title: string) => void,
+): () => void {
+  const stored = requireSession(ctx, id);
+  let done = false;
+  let off = () => {};
+  const check = () => {
+    if (done) return;
+    const unread = pendingRounds(stored.session).length;
+    if (unread === 0) return;
+    done = true;
+    off();
+    fn(unread, stored.session.title);
+  };
+  off = ctx.hub.listen(id, check);
+  check();
+  return () => {
+    done = true;
+    off();
+  };
+}
+
+export function requireToken(ctx: Context, token: string): Stored {
   const stored = ctx.store.byToken(token);
   if (!stored) throw new ServiceError(404, "no such page");
   return stored;

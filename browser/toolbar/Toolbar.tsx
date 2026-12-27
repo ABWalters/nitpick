@@ -2,7 +2,7 @@
 // It uses only the public API passed in as `fb`.
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Anchor } from "../../core/types.js";
-import type { Nitpick } from "../connect.js";
+import type { Nitpick } from "../types.js";
 import { Composer, ThreadCard } from "./Cards.js";
 import { createController, PHONE } from "./controller.js";
 import { boundsOf, clipped, rectsOf, shownPart, viewSize, type Rect } from "./geometry.js";

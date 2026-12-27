@@ -1,7 +1,7 @@
 // Where things are, in the coordinates of the toolbar layer (the visible part of the page).
 import type { Anchor } from "../../core/types.js";
 import { clipBounds, clipToScrollers } from "../clip.js";
-import type { Located } from "../locate.js";
+import type { Located } from "../types.js";
 
 export interface Rect {
   x: number;

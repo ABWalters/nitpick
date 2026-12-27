@@ -70,11 +70,14 @@ const answer = z.object({
   text: z.optional(text(MAX_BODY_CHARS)),
 });
 
+const report = z.object({ text: z.string(), data: z.optional(z.unknown()) });
+
 const roundBody = z.object({
   id,
   revision: z.int(),
   posts: z.array(post).check(z.maxLength(200)),
   answers: z.array(answer).check(z.maxLength(100)),
+  report: z.optional(report),
 });
 
 // Turns the decoded JSON of a Send into the round the server stores. The server sets `at` and `n`.
@@ -93,6 +96,7 @@ export function parseRound(value: unknown, at: string): RoundEntry {
     at,
     posts: body.posts as RoundEntry["posts"],
     answers: body.answers as RoundEntry["answers"],
+    ...(body.report === undefined ? {} : { report: body.report }),
   };
 }
 

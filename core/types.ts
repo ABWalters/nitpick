@@ -30,6 +30,14 @@ export interface Round {
   note?: string;
   posts: Post[];
   answers: Answer[];
+  report?: Report;
+}
+
+// What a page sends with a Send, besides comments and answers. nitpick stores and prints it. It
+// never reads the data, so the page decides what it means.
+export interface Report {
+  text: string;
+  data?: unknown; // any JSON value
 }
 
 // A reply from the agent.

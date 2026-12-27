@@ -1,6 +1,6 @@
 // One entry per comment thread, sent or not, worked out from the public snapshot.
 import type { Anchor, Kind } from "../../core/types.js";
-import type { DraftView, Snapshot, ThreadView } from "../connect.js";
+import type { DraftView, Snapshot, ThreadView } from "../types.js";
 
 export type PinState = "draft" | "sent" | "replied" | "resolved";
 

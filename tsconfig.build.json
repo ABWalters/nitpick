@@ -3,5 +3,5 @@
   "compilerOptions": {
     "declaration": true
   },
-  "include": ["core/**/*.ts", "anchors/**/*.ts", "node/**/*.ts", "test/**/*.ts"]
+  "include": ["core/**/*.ts", "anchors/**/*.ts", "browser/types.ts", "node/**/*.ts", "test/**/*.ts"]
 }

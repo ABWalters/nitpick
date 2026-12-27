@@ -30,10 +30,15 @@ writeFileSync(
   join(consumer, "package.json"),
   JSON.stringify({ name: "smoke-consumer", private: true, type: "module" }),
 );
-execFileSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", tarball], {
-  cwd: consumer,
-  stdio: "inherit",
-});
+// The server entry's types refer to Node's, so the consumer installs them too.
+execFileSync(
+  "npm",
+  ["install", "--no-audit", "--no-fund", "--ignore-scripts", tarball, "@types/node@^24"],
+  {
+    cwd: consumer,
+    stdio: "inherit",
+  },
+);
 
 // A host that changes both defaults, so the options are exercised through the published types.
 const entry = join(consumer, "src", "main.ts");
@@ -43,6 +48,9 @@ writeFileSync(
 import { describeAnchor, formatComments, MAX_BODY_CHARS } from "@abwalters/nitpick/core";
 import type { Anchor, Comment, Kind, Ref } from "@abwalters/nitpick/core";
 import type { AnchorOptions as Options } from "@abwalters/nitpick/anchors";
+// Type-only, so the bundle keeps no server code: the server entry is checked by its types.
+import type { startNitpick, Nitpick as Server } from "@abwalters/nitpick/server";
+import type { Nitpick, Report, Snapshot } from "@abwalters/nitpick/browser";
 
 const options: Options = { authoredAttribute: "data-smoke-id", excluded: ".smoke-ui" };
 const kind: Kind = "note";
@@ -59,6 +67,13 @@ export const api = {
   find: (quote: Parameters<typeof resolveText>[0], root: Element) => resolveText(quote, root, options),
   heading: (node: Node, root: Element) => contextOf(node, root, options),
 };
+
+export type StartNitpick = typeof startNitpick;
+export type ServerOf = Server;
+export const page = {
+  send: (api: Nitpick, report: Report): Promise<unknown> => api.send({ report }),
+  waiting: (snapshot: Snapshot): boolean => snapshot.agentWaiting,
+};
 `,
 );
 writeFileSync(
@@ -69,7 +84,7 @@ writeFileSync(
       module: "ESNext",
       moduleResolution: "bundler",
       lib: ["ES2022", "DOM"],
-      types: [],
+      types: ["node"],
       strict: true,
       noEmit: true,
       skipLibCheck: false,

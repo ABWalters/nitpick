@@ -8,20 +8,7 @@ import { endpoints } from "./net.js";
 import { mountToolbar } from "./toolbar/mount.js";
 
 export { connect } from "./connect.js";
-export type { Drawing, DrawingView, DrawOptions } from "./draw/session.js";
-export type { Located } from "./locate.js";
-export type { PictureSource } from "./draw/picture.js";
-export type {
-  AnchorState,
-  AskView,
-  CopyResult,
-  DraftView,
-  Nitpick,
-  SendResult,
-  Snapshot,
-  ThreadView,
-} from "./connect.js";
-export type { Anchor, Kind } from "../core/types.js";
+export type * from "./types.js";
 
 if (document.documentElement.getAttribute("data-nitpick-ui") !== "none" && endpoints()) {
   mountToolbar(connect());

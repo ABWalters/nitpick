@@ -16,6 +16,7 @@ import type { AssetFile } from "./publish.js";
 export interface Stored {
   pageToken: string; // unguessable; the only key that opens the page
   session: Session;
+  source?: string; // the key the host gave the page, when it publishes by source
 }
 
 const SESSION_FILE = "session.json";
@@ -53,7 +54,18 @@ export class Store {
     return [...this.#byId.values()];
   }
 
-  async create(title: string, html: string, files: AssetFile[], at: string): Promise<Stored> {
+  // The session published under a source, if there is one.
+  bySource(source: string): Stored | undefined {
+    return this.all().find((stored) => stored.source === source);
+  }
+
+  async create(
+    title: string,
+    html: string,
+    files: AssetFile[],
+    at: string,
+    source?: string,
+  ): Promise<Stored> {
     const id = this.#freshId();
     await mkdir(join(this.#dir(id), "revisions"), { recursive: true, mode: 0o700 });
     await this.#writeRevision(id, 1, html, files);
@@ -67,6 +79,7 @@ export class Store {
         log: [],
         ackedThrough: 0,
       },
+      source,
     };
     await this.#write(stored);
     this.#index(stored);
@@ -158,7 +171,11 @@ export class Store {
     const job = (this.#writes.get(id) ?? Promise.resolve()).then(() =>
       writeAtomic(
         join(this.#dir(id), SESSION_FILE),
-        JSON.stringify({ pageToken: stored.pageToken, session: stored.session }, null, 2),
+        JSON.stringify(
+          { pageToken: stored.pageToken, session: stored.session, source: stored.source },
+          null,
+          2,
+        ),
       ),
     );
     this.#writes.set(
@@ -231,6 +248,6 @@ async function writeAtomic(path: string, data: string | Buffer): Promise<void> {
   await rename(temp, path);
 }
 
-function sha256(text: string): string {
+export function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }

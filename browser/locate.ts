@@ -2,10 +2,7 @@
 import type { Anchor } from "../core/types.js";
 import { resolveElement } from "../anchors/elements.js";
 import { resolveText } from "../anchors/text.js";
-
-export type Located =
-  | { status: "available"; target: Element | Range; match?: "exact" | "moved"; hidden?: true }
-  | { status: "missing" | "ambiguous" | "unsupported" };
+import type { Located } from "./types.js";
 
 // Searching the text is the slow part and the toolbar asks on every redraw, so a text result is kept
 // until the page may have changed: a mutation, or an event after which styles can show other parts.

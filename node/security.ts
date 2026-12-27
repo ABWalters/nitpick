@@ -10,8 +10,13 @@ import type { IncomingMessage } from "node:http";
 
 const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
 
-export function allowedHosts(origin: string): Set<string> {
-  return new Set([...LOOPBACK.map(hostnameOf), new URL(origin).hostname]);
+// The host names a request may carry: loopback, the link's own host, and any the host allowed.
+export function allowedHosts(origin: string, extra: readonly string[]): Set<string> {
+  return new Set([
+    ...LOOPBACK.map(hostnameOf),
+    new URL(origin).hostname,
+    ...extra.map((name) => name.toLowerCase()),
+  ]);
 }
 
 // The host name of a Host header value, without port. Empty when it is not a valid host.

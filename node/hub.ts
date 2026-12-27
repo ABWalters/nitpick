@@ -15,6 +15,11 @@ export class Hub {
     };
   }
 
+  // True while a wait is blocked on this session.
+  listening(id: string): boolean {
+    return (this.#listeners.get(id)?.size ?? 0) > 0;
+  }
+
   notify(id: string): void {
     for (const fn of [...(this.#listeners.get(id) ?? [])]) fn();
   }

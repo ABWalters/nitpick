@@ -8,17 +8,17 @@
 import { describeAnchor } from "../core/format.js";
 import { toMarkdown } from "../core/markdown.js";
 import { threadsOf, type Thread } from "../core/threads.js";
-import { rounds } from "../core/session.js";
+import { reportProblem, rounds } from "../core/session.js";
 import type { Anchor, Answer, Kind, Post, Session } from "../core/types.js";
 import { answerKey, askElement, askElements, applyAnswer, chosenOf, readAnswer } from "./asks.js";
 import { captureTarget } from "../anchors/elements.js";
 import { reveal } from "../anchors/reveal.js";
 import { captureText } from "../anchors/text.js";
 import { flashRect } from "./host.js";
-import { resolveAnchor, type Located } from "./locate.js";
+import { resolveAnchor } from "./locate.js";
 import { pickElement, type Pick } from "./pick.js";
 import { showInk } from "./draw/live.js";
-import { startDrawing, type Drawing, type DrawingView, type DrawOptions } from "./draw/session.js";
+import { startDrawing } from "./draw/session.js";
 import { splitIntoRounds } from "./outbox.js";
 import { endpoints, fetchSession, postPicture, postRound, type Endpoints } from "./net.js";
 import {
@@ -29,84 +29,19 @@ import {
   type Outbox,
   type Saved,
 } from "./storage.js";
-
-export type AnchorState = "here" | "elsewhere" | "missing" | "ambiguous" | "unsupported";
-
-export interface ThreadView extends Thread {
-  anchorState: AnchorState; // "elsewhere": the thread was started on another revision
-  picture?: string; // a drawing: the address of its saved picture, for the toolbar to show
-}
-
-export interface DraftView {
-  id: string;
-  action: "comment" | "reply" | "resolve";
-  thread: string;
-  revision: number; // the page version the draft was written on
-  sending: boolean; // part of a round that is being sent, or was not confirmed yet
-  kind?: Kind;
-  anchor?: Anchor;
-  body?: string;
-}
-
-export interface AskView {
-  ask: string;
-  prompt: string;
-  revision: number; // the page version the answer was given on
-  chosen: string[]; // option labels
-  answered: boolean;
-  unsent: boolean;
-}
-
-export interface Snapshot {
-  page: {
-    id: string;
-    title: string;
-    revision: number; // the revision this page shows
-    latest: number; // the newest revision on the server
-    newer: boolean;
-    online: boolean; // the server answered the last check
-  };
-  threads: ThreadView[];
-  drafts: DraftView[];
-  asks: AskView[];
-  unsent: number; // drafts plus answers not sent yet
-  // rejected: the server refused the failed round, so it certainly does not have it.
-  send: { state: "idle" | "sending" | "failed"; error?: string; rejected?: boolean };
-  saved: boolean; // false when the browser refused to keep the drafts; they live only in this tab
-  rounds: { sent: number; read: number }; // rounds the server has, and how many the agent confirmed
-  picking: boolean;
-  drawing: DrawingView | null; // a drawing that is open now
-  selection: Anchor | null; // the text selected now, if it can be quoted
-}
-
-export type SendResult = { ok: true; round: number } | { ok: false; error: string };
-export type CopyResult = { ok: true; text: string } | { ok: false; text: string; error: string };
-
-export interface Nitpick {
-  pick(): Promise<Anchor>; // the next tapped or clicked element; rejects if cancelled
-  cancelPick(): void;
-  draw(options?: DrawOptions): Drawing; // ink on the page; its `done` settles with a drawing anchor
-  cancelDraw(): void;
-  fromSelection(): Anchor; // the selected text; the last valid selection if nothing is selected now
-  comment(input: { kind: Kind; anchor: Anchor; body: string }): string; // returns the thread id
-  fromElement(element: Element): Anchor; // a known part of the page; throws when it is excluded
-  // Where an anchor is on the page shown now. It does not check which version it was made on.
-  locate(anchor: Anchor): Located;
-  // Changes an unsent comment, keeping its thread id and place. Throws when it is being sent.
-  edit(post: string, input: { kind: Kind; body: string }): void;
-  reply(thread: string, body: string): void;
-  resolve(thread: string): void;
-  drop(post: string): void; // removes an unsent comment, reply or resolve
-  answer(ask: string, chosen: string[], text?: string): void; // chosen holds option values
-  reveal(thread: string): void; // scrolls to the target and flashes it
-  send(): Promise<SendResult>;
-  // Keeps a rejected round as unsent comments, and stops retrying it. Throws when the server may
-  // already have the round (see send.rejected): only Send, which retries it, is safe then.
-  unsend(): void;
-  copy(): Promise<CopyResult>;
-  subscribe(listener: () => void): () => void;
-  getSnapshot(): Snapshot;
-}
+import type {
+  AnchorState,
+  AskView,
+  CopyResult,
+  DraftView,
+  Drawing,
+  DrawOptions,
+  Nitpick,
+  Report,
+  SendResult,
+  Snapshot,
+  ThreadView,
+} from "./types.js";
 
 const KINDS: Kind[] = ["question", "change", "note"];
 // The picture an agent reads: a copy of the element, or the sketch when a copy cannot be made.
@@ -131,6 +66,7 @@ function create(ends: Endpoints): Nitpick {
   let local: Local = loadLocal(key);
   let server: Session | null = null;
   let online = false;
+  let waiting = false; // an agent is blocked in `wait` on this session
   let picker: Pick | null = null;
   let drawing: Drawing | null = null;
   // True after a failed save. The page's copy is then the only one, so it is never replaced by a
@@ -208,6 +144,7 @@ function create(ends: Endpoints): Nitpick {
       send: sendStatus(),
       saved: !unsaved,
       rounds: { sent: server ? rounds(server).length : 0, read: server?.ackedThrough ?? 0 },
+      agentWaiting: waiting,
       picking: picker !== null,
       drawing: drawing?.view() ?? null,
       selection,
@@ -349,14 +286,19 @@ function create(ends: Endpoints): Nitpick {
   // Checks the server. Listeners hear about it only when the session or reachability changed,
   // so a steady poll does not rebuild the toolbar under the reviewer's typing.
   async function refresh(): Promise<void> {
-    let next: Session | null = null;
+    let next: Awaited<ReturnType<typeof fetchSession>> | null = null;
     try {
       next = await fetchSession(ends);
     } catch {
       next = null;
     }
-    const changed = next !== null && JSON.stringify(next) !== JSON.stringify(server);
-    if (next) server = next;
+    const changed =
+      next !== null &&
+      (JSON.stringify(next.session) !== JSON.stringify(server) || next.waiting !== waiting);
+    if (next) {
+      server = next.session;
+      waiting = next.waiting;
+    }
     const reachable = next !== null;
     if (reachable === online && !changed) return;
     online = reachable;
@@ -370,8 +312,9 @@ function create(ends: Endpoints): Nitpick {
   }
 
   // Takes every unsent comment and changed answer, one round per revision, oldest revision first.
-  // A retry sends the same round id, so the server stores a round once.
-  function planRounds(l: Local): void {
+  // A retry sends the same round id, so the server stores a round once. A report goes on the last
+  // round of this page's revision, or on a round of its own when there is none.
+  function planRounds(l: Local, report: Report | undefined): void {
     const postsBy = new Map<number, Post[]>();
     const answersBy = new Map<number, Answer[]>();
     const add = <T>(map: Map<number, T[]>, revision: number, item: T) => {
@@ -386,19 +329,27 @@ function create(ends: Endpoints): Nitpick {
     }
     l.posts = [];
     const revisions = [...new Set([...postsBy.keys(), ...answersBy.keys()])].sort((a, b) => a - b);
+    const planned: Outbox[] = [];
     for (const revision of revisions) {
-      const rounds = splitIntoRounds(
-        revision,
-        postsBy.get(revision) ?? [],
-        answersBy.get(revision) ?? [],
-        newId,
+      planned.push(
+        ...splitIntoRounds(
+          revision,
+          postsBy.get(revision) ?? [],
+          answersBy.get(revision) ?? [],
+          newId,
+        ),
       );
-      l.outbox.push(...rounds);
     }
+    if (report !== undefined) {
+      const onThisRevision = planned.filter((o) => o.revision === ends.revision).at(-1);
+      if (onThisRevision) onThisRevision.report = report;
+      else planned.push({ id: newId(), revision: ends.revision, posts: [], answers: [], report });
+    }
+    l.outbox.push(...planned);
   }
 
-  async function doSend(): Promise<SendResult> {
-    mutate(planRounds);
+  async function doSend(report: Report | undefined): Promise<SendResult> {
+    mutate((l) => planRounds(l, report));
     if (fresh().outbox.length === 0) return { ok: false, error: "There is nothing to send yet." };
     sending = true;
     sendError = null;
@@ -413,6 +364,7 @@ function create(ends: Endpoints): Nitpick {
           revision: next.revision,
           posts: next.posts,
           answers: next.answers,
+          ...(next.report === undefined ? {} : { report: next.report }),
         });
         if (!outcome.ok) {
           sendError = outcome.error;
@@ -595,9 +547,14 @@ function create(ends: Endpoints): Nitpick {
       flashRect(target.getBoundingClientRect());
     },
 
-    send() {
+    send(options) {
       if (inFlight) return inFlight;
-      inFlight = doSend().finally(() => {
+      const report = options?.report;
+      if (report !== undefined) {
+        const problem = reportProblem(report);
+        if (problem) return Promise.resolve({ ok: false, error: problem });
+      }
+      inFlight = doSend(report).finally(() => {
         inFlight = null;
       });
       return inFlight;

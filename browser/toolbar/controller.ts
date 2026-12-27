@@ -2,8 +2,8 @@
 import { batch, createMemo, createSignal, onCleanup } from "solid-js";
 import { reveal } from "../../anchors/reveal.js";
 import type { Anchor, Kind } from "../../core/types.js";
-import type { AskView, Nitpick, Snapshot } from "../connect.js";
-import type { Drawing } from "../draw/session.js";
+import type { AskView, Nitpick, Snapshot } from "../types.js";
+import type { Drawing } from "../types.js";
 import { calm, scrollToTarget } from "./geometry.js";
 import { itemsOf, pinNumbers, type Item } from "./items.js";
 import { pillShape, type Action } from "./pill.js";

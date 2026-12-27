@@ -12,28 +12,8 @@ import {
 import { inkColours, uiRoot } from "../host.js";
 import { captureDrawing, type Point } from "./capture.js";
 import { paintInk } from "./ink.js";
-import { makePicture, type PictureSource } from "./picture.js";
-
-export interface DrawOptions {
-  picture?: PictureSource; // "page" (default): a copy of the element; "sketch": the labelled boxes
-}
-
-export interface DrawingView {
-  strokes: number;
-  saving: boolean; // the picture is being made and saved
-  error: string; // empty when there is no problem to show
-}
-
-// A drawing that is open. `done` settles with the anchor when the reviewer finishes, or rejects
-// when the drawing is cancelled.
-export interface Drawing {
-  done: Promise<Anchor>;
-  undo(): void; // removes the last stroke
-  clear(): void; // removes every stroke
-  finish(): void; // makes the picture, saves it and settles `done`
-  cancel(): void; // also works while the picture is being saved
-  view(): DrawingView;
-}
+import { makePicture } from "./picture.js";
+import type { Drawing, DrawingView, DrawOptions, PictureSource } from "../types.js";
 
 export interface DrawingDeps {
   root: Element; // the page

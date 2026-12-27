@@ -1,7 +1,7 @@
 // Unsent work is kept in localStorage, one entry per session, so it survives a reload or a closed
 // tab on the same device, and every tab of the page shares it. Each item keeps the revision it was
 // written on. Nothing here is sent anywhere.
-import type { Answer, Post } from "../core/types.js";
+import type { Answer, Post, Report } from "../core/types.js";
 
 // A round taken from the drafts. A retry sends the same id, so the server stores it once.
 export interface Outbox {
@@ -9,6 +9,7 @@ export interface Outbox {
   revision: number;
   posts: Post[];
   answers: Answer[];
+  report?: Report; // what the page sent with this Send; kept until the round is confirmed
 }
 
 export interface Queued {

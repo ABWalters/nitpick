@@ -4,7 +4,6 @@
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { chmod, mkdir, rm } from "node:fs/promises";
 import { dirname } from "node:path";
-import { pendingRounds } from "../core/session.js";
 import { ServiceError } from "./errors.js";
 import { MAX_SOCKET_LINE_BYTES } from "./limits.js";
 import { decodeFiles } from "./publish.js";
@@ -20,6 +19,7 @@ import {
   publishRevision,
   requireSession,
   unread,
+  whenUnread,
 } from "./service.js";
 
 export interface AgentSocket {
@@ -213,20 +213,11 @@ async function run(
 // Answers at once if rounds are unread. Otherwise answers when the next round is sent. A blocked
 // wait is not activity, so it never keeps the server alive for its --timeout.
 function wait(socket: Socket, ctx: Context, id: string, waiting: Set<Socket>): void {
-  const stored = requireSession(ctx, id);
-  const title = stored.session.title;
-  const unreadNow = () => pendingRounds(stored.session).length;
-
-  if (unreadNow() > 0) {
-    return reply(socket, { ok: true, id, title, unread: unreadNow() });
-  }
+  requireSession(ctx, id); // an unknown session is refused before the wait is recorded
   waiting.add(socket);
-  const stop = ctx.hub.listen(id, () => {
-    const count = unreadNow();
-    if (count === 0) return;
-    stop();
+  const stop = whenUnread(ctx, id, (unread, title) => {
     waiting.delete(socket);
-    reply(socket, { ok: true, id, title, unread: count });
+    reply(socket, { ok: true, id, title, unread });
   });
   socket.once("close", () => {
     stop();

@@ -2,7 +2,7 @@
 // Each thread shows its target, the conversation so far, the new comments and ready-made commands.
 import { describeAnchor, indent } from "./format.js";
 import { threadsOf, type Message, type Thread } from "./threads.js";
-import type { Round, Session } from "./types.js";
+import type { Report, Round, Session } from "./types.js";
 
 // Where a saved picture is, as the agent should open it. The server passes its own path function.
 export type PictureFile = (file: string) => string;
@@ -30,6 +30,7 @@ export function toMarkdown(
 
   for (const round of rounds) {
     if (round.note) lines.push("", `Note (round ${round.n}): ${indent(round.note)}`);
+    if (round.report) lines.push("", ...reportLines(round.n, round.report));
     if (round.answers.length > 0) {
       lines.push("", `Answers (round ${round.n}):`);
       for (const answer of round.answers) {
@@ -40,6 +41,15 @@ export function toMarkdown(
     }
   }
   return lines.join("\n");
+}
+
+// The page's report as the page sent it. The data is printed as JSON and never interpreted.
+function reportLines(n: number, report: Report): string[] {
+  const lines = [`Report (round ${n}): ${indent(report.text)}`];
+  if (report.data !== undefined) {
+    lines.push(`Report data (round ${n}):`, `    ${indent(JSON.stringify(report.data, null, 2))}`);
+  }
+  return lines;
 }
 
 // Thread id mapped to the ids of the posts this set of rounds added, in order of first touch.
