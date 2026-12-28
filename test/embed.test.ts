@@ -1,7 +1,7 @@
 // The server run inside a host, with no daemon: publish pages by key, wait for their feedback, ack
 // it, the report a Send carries, the reload that rebuilds a page, and which host names it accepts.
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -154,6 +154,35 @@ test("a reload rebuilds a changed page as a new version, or shows an error", asy
     assert.match(broken.body, /could not be rebuilt/);
     assert.match(broken.body, /the source moved/);
     assert.equal((await http(port, "GET", `${path}/v/3/`, undefined)).status, 404);
+  } finally {
+    await nitpick.close();
+  }
+});
+
+test("a link out of the page's folder is a warning on publish and on reload, and serves nothing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nitpick-outside-"));
+  await writeFile(join(dir, "secret.txt"), "not for the page");
+  let current = PAGE.replace(
+    "</body>",
+    '<a href="../secret.txt">notes</a> <a href="/root.html">root</a></body>',
+  );
+  const nitpick = await startNitpick({ stateDir: join(dir, "state") });
+  try {
+    const page = await nitpick.publish("board", () => current);
+    assert.equal(page.warnings.length, 2);
+    assert.match(page.warnings[0] ?? "", /"\.\.\/secret\.txt".*outside the page's folder/);
+    assert.match(page.warnings[1] ?? "", /"\/root\.html".*outside the page's folder/);
+
+    const port = portOf(nitpick);
+    const path = `/s/${tokenOf(page.url)}`;
+    const leaked = await http(port, "GET", `${path}/v/1/../secret.txt`, undefined);
+    assert.equal(leaked.status, 404);
+    assert.doesNotMatch(leaked.body, /not for the page/);
+
+    // A reload that stores a clean version replaces the warnings on the same Page.
+    current = PAGE.replace("Board", "Board, changed");
+    assert.equal((await http(port, "GET", `${path}/`, undefined)).status, 200);
+    assert.deepEqual(page.warnings, []);
   } finally {
     await nitpick.close();
   }

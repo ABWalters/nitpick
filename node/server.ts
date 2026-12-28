@@ -17,6 +17,7 @@ import { takeLock, type Lock } from "./lock.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { allowedHosts } from "./security.js";
 import { KeyedLock } from "./keyed-lock.js";
+import type { OutsideLinks } from "./publish.js";
 import type { Context, RenderHook } from "./service.js";
 import { Store } from "./store.js";
 import {
@@ -57,6 +58,8 @@ export interface ServerOptions {
   allowedHosts?: string[]; // host names that requests may carry, besides loopback and the link's
   maxPageBytes?: number; // the largest page accepted; 5 MiB when omitted
   render?: RenderHook; // rebuilds a page by its source when its latest version is loaded
+  outsideLinks?: OutsideLinks; // a link out of the page's folder: refused (the default), or a warning
+  onWarnings?: (id: string, warnings: string[]) => void; // the warnings of each checked version
   socket?: boolean; // false: no agent socket, so only the host's own calls reach the server
 }
 
@@ -141,6 +144,8 @@ async function listen(config: Config, options: ServerOptions, lock: Lock): Promi
     tailscale: config.tailscale,
     implicit: options.implicit === true,
     maxPageBytes: options.maxPageBytes ?? MAX_PAGE_BYTES,
+    outsideLinks: options.outsideLinks ?? "refuse",
+    onWarnings: options.onWarnings,
     render: options.render,
     locks: new KeyedLock(),
   };

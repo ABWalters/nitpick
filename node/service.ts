@@ -20,7 +20,7 @@ import { KeyedLock } from "./keyed-lock.js";
 import { MAX_PENDING_BYTES, MAX_PENDING_ROUNDS, STAGED_TTL_MS } from "../core/limits.js";
 import { MAX_ASSET_BYTES, MAX_ASSET_FILES, READ_LIMIT_BYTES } from "./limits.js";
 import { injectScript, titleOf } from "./page.js";
-import { checkPage, mebibytes, type AssetFile } from "./publish.js";
+import { checkPage, mebibytes, type AssetFile, type OutsideLinks } from "./publish.js";
 import { sha256, type Store, type Stored } from "./store.js";
 
 export { ServiceError } from "./errors.js";
@@ -38,6 +38,9 @@ export interface Context {
   publicUrl: string | undefined; // the address in links, when one was given
   tailscale: boolean; // whether the server runs tailscale serve for itself
   maxPageBytes: number; // the largest page a publish accepts
+  outsideLinks: OutsideLinks; // a link out of the page's folder: refused, or only a warning
+  // Told the warnings of each page version the server has checked, whenever it stores or finds one.
+  onWarnings: ((id: string, warnings: string[]) => void) | undefined;
   render: RenderHook | undefined; // rebuilds a page by its source when its latest version is loaded
   locks: KeyedLock; // one job at a time per source and per session: publishes, versions, rebuilds
 }
@@ -70,6 +73,7 @@ export async function publish(
     new Date().toISOString(),
     source,
   );
+  ctx.onWarnings?.(stored.session.id, warnings);
   return {
     id: stored.session.id,
     title: stored.session.title,
@@ -86,7 +90,11 @@ export function publishSource(ctx: Context, source: string, html: string): Promi
   return ctx.locks.run(`source:${source}`, async () => {
     const known = ctx.store.bySource(source);
     if (!known) return publish(ctx, html, [], source);
-    if (sha256Of(known) === sha256(html)) return { ...pageInfo(ctx, known), warnings: [] };
+    if (sha256Of(known) === sha256(html)) {
+      const { warnings } = preparePage(ctx, html, []);
+      ctx.onWarnings?.(known.session.id, warnings);
+      return { ...pageInfo(ctx, known), warnings };
+    }
     return publishRevision(ctx, known.session.id, html, []);
   });
 }
@@ -115,6 +123,7 @@ export function publishRevision(
     const stored = requireSession(ctx, id);
     const { warnings } = preparePage(ctx, html, files);
     const revision = await ctx.store.addRevision(stored, html, files, new Date().toISOString());
+    ctx.onWarnings?.(id, warnings);
     return { ...pageInfo(ctx, stored), revision, warnings };
   });
 }
@@ -135,15 +144,16 @@ export function versionIfChanged(
     if (ctx.closing) return { stored: false };
     const stored = requireSession(ctx, id);
     if (latestRevision(stored.session) !== basis) return { stored: false };
-    if (sha256Of(stored) === sha256(html)) return { stored: false };
-    await publishRevisionLocked(ctx, stored, html);
+    const { warnings } = preparePage(ctx, html, []);
+    if (sha256Of(stored) === sha256(html)) {
+      ctx.onWarnings?.(id, warnings);
+      return { stored: false };
+    }
+    // Only a stored revision may change the warnings: a failed write leaves the old ones in place.
+    await ctx.store.addRevision(stored, html, [], new Date().toISOString());
+    ctx.onWarnings?.(id, warnings);
     return { stored: true };
   });
-}
-
-async function publishRevisionLocked(ctx: Context, stored: Stored, html: string): Promise<void> {
-  preparePage(ctx, html, []);
-  await ctx.store.addRevision(stored, html, [], new Date().toISOString());
 }
 
 function preparePage(ctx: Context, html: string, files: AssetFile[]): { warnings: string[] } {
@@ -156,7 +166,7 @@ function preparePage(ctx: Context, html: string, files: AssetFile[]): { warnings
   if (files.reduce((sum, file) => sum + file.data.length, 0) > MAX_ASSET_BYTES) {
     throw new ServiceError(413, "the extra files are larger than 20 MiB in total");
   }
-  const check = checkPage(html, files, ctx.maxPageBytes);
+  const check = checkPage(html, files, ctx.maxPageBytes, ctx.outsideLinks);
   if (check.errors.length > 0) throw new ServiceError(400, check.errors.join("; "));
   return { warnings: check.warnings };
 }
