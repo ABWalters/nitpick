@@ -11,15 +11,16 @@ const RENDER_MS = 5000;
 
 export async function rebuildLatest(ctx: Context, stored: Stored): Promise<void> {
   const render = ctx.render;
-  const source = stored.source;
-  if (render === undefined || source === undefined) return;
+  if (render === undefined) return;
+  const id = stored.session.id;
   const basis = latestRevision(stored.session);
   const html = await within(
-    Promise.resolve().then(() => render(source)),
+    Promise.resolve().then(() => render(id)),
     RENDER_MS,
   );
-  if (typeof html !== "string") throw new Error("the render hook must return the page's HTML");
-  await versionIfChanged(ctx, stored.session.id, html, basis);
+  if (html === undefined) return; // no render for this page now, or a render that is out of date
+  if (typeof html !== "string") throw new Error("the render must return the page's HTML");
+  await versionIfChanged(ctx, id, html, basis);
 }
 
 function within<T>(work: Promise<T>, ms: number): Promise<T> {

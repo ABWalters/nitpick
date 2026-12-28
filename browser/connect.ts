@@ -368,6 +368,12 @@ function create(ends: Endpoints): Nitpick {
   async function doSend(queued: boolean): Promise<SendResult> {
     mutate(planRounds);
     const batch = fresh().outbox;
+    // One id for the whole Send, kept while its outbox is unconfirmed, so every request of a retry
+    // names the same Send.
+    mutate((l) => {
+      l.sendId ??= newId();
+    });
+    const sendId = fresh().sendId ?? newId();
     if (batch.length === 0) {
       if (queued && lastSent) return lastSent;
       return { ok: false, error: "There is nothing to send yet." };
@@ -378,24 +384,27 @@ function create(ends: Endpoints): Nitpick {
     emit();
     let result: Extract<SendResult, { ok: true }> | undefined;
     try {
-      // One request per batch, in order. Each batch the server took leaves the outbox at once, so a
-      // failure later on retries only what is still unsent. Only the last request wakes the agent.
+      // One request per batch, in order. The server keeps the earlier ones out of sight until the
+      // last arrives, so the whole Send is either visible or not. The outbox is cleared only when
+      // the last one is in. A failure before that keeps every round, and a retry resends them all;
+      // the server takes each round once.
       const batches = batchesOf(batch);
       for (const [index, group] of batches.entries()) {
-        const outcome = await postSend(ends, group, index === batches.length - 1);
+        const outcome = await postSend(ends, group, sendId, index === batches.length - 1);
         if (!outcome.ok) {
           sendError = outcome.error;
           // Only these answers mean the round was not stored. Anything else may have lost the reply.
           sendRejected = outcome.status === 400 || outcome.status === 413;
           return { ok: false, error: outcome.error };
         }
-        const sent = new Set(group.map((o) => o.id));
-        mutate((l) => {
-          l.outbox = l.outbox.filter((o) => !sent.has(o.id));
-        });
         result = { ok: true, round: outcome.round, agentWaiting: outcome.agentWaiting };
       }
       if (result === undefined) throw new Error("the outbox held no batch to send");
+      const sent = new Set(batch.map((o) => o.id));
+      mutate((l) => {
+        l.outbox = l.outbox.filter((o) => !sent.has(o.id));
+        if (l.outbox.length === 0) delete l.sendId;
+      });
       lastSent = result;
     } finally {
       sending = false;
@@ -614,6 +623,7 @@ function create(ends: Endpoints): Nitpick {
         l.posts = [...posts, ...l.posts];
         if (carried !== undefined && l.report === undefined) l.report = carried;
         l.outbox = [];
+        delete l.sendId; // the server refused this Send, so it dropped its staged rounds
       });
     },
 

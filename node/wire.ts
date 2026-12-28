@@ -101,17 +101,24 @@ export function parseRound(value: unknown, at: string): RoundEntry {
 }
 
 // One request of a Send: its rounds, oldest first. Each round is checked as parseRound checks it.
-// `last` is false for every request but the final one of a Send: the server stores those rounds
-// but does not wake a waiting agent until the last request is in. Absent means last.
-export function parseSend(value: unknown, at: string): { entries: RoundEntry[]; last: boolean } {
+// `send` names the Send, the same on each of its requests. `last` is false for every request but
+// the final one: those rounds are held back until the last request is in. Absent means last.
+export function parseSend(
+  value: unknown,
+  at: string,
+): { send: string; entries: RoundEntry[]; last: boolean } {
   const parsed = z
     .object({
+      send: id,
       rounds: z.array(z.unknown()).check(z.maxLength(MAX_SEND_ROUNDS)),
       last: z.optional(z.boolean()),
     })
     .safeParse(value);
   if (!parsed.success || parsed.data.rounds.length === 0) {
-    throw new ServiceError(400, 'the body must be {"rounds": [one or more rounds]}');
+    throw new ServiceError(
+      400,
+      'the body must be {"send": id, "rounds": [one or more rounds], "last": boolean}',
+    );
   }
   const entries = parsed.data.rounds.map((item, index) => {
     try {
@@ -121,7 +128,7 @@ export function parseSend(value: unknown, at: string): { entries: RoundEntry[]; 
       throw new ServiceError(400, `round ${index + 1}: ${message}`);
     }
   });
-  return { entries, last: parsed.data.last ?? true };
+  return { send: parsed.data.send, entries, last: parsed.data.last ?? true };
 }
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

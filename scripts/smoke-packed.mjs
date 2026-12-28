@@ -49,7 +49,7 @@ import { describeAnchor, formatComments, MAX_BODY_CHARS } from "@abwalters/nitpi
 import type { Anchor, Comment, Kind, Ref } from "@abwalters/nitpick/core";
 import type { AnchorOptions as Options } from "@abwalters/nitpick/anchors";
 // Type-only, so the bundle keeps no server code: the server entry is checked by its types.
-import type { startNitpick, NitpickServer as Server } from "@abwalters/nitpick/server";
+import type { startNitpick, Feedback, NitpickServer as Server, Page } from "@abwalters/nitpick/server";
 import type { Nitpick, Report, Snapshot } from "@abwalters/nitpick/browser";
 
 const options: Options = { authoredAttribute: "data-smoke-id", excluded: ".smoke-ui" };
@@ -70,6 +70,15 @@ export const api = {
 
 export type StartNitpick = typeof startNitpick;
 export type ServerOf = Server;
+// The embedded API as a plain ES2022 host sees it: the disposable type comes from the .d.ts itself.
+export const embedded = {
+  start: null as unknown as StartNitpick, // typed only: the bundle must not load the server
+  publish: async (nitpick: Server, html: string): Promise<Feedback> => {
+    const page: Page = await nitpick.publish("survey", html);
+    return page.waitForFeedback();
+  },
+  disposable: (nitpick: Server): AsyncDisposable => nitpick,
+};
 export const page = {
   send: (api: Nitpick, report: Report): Promise<unknown> => api.send({ report }),
   waiting: (snapshot: Snapshot): boolean => snapshot.agentWaiting,
@@ -84,7 +93,7 @@ writeFileSync(
       module: "ESNext",
       moduleResolution: "bundler",
       lib: ["ES2022", "DOM"],
-      types: ["node"],
+      types: [],
       strict: true,
       noEmit: true,
       skipLibCheck: false,

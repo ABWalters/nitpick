@@ -1,26 +1,29 @@
-// A nitpick server run inside another program, with no daemon and no agent socket. A host starts one
-// per page run, with its own state folder, and publishes pages to it. The HTTP routes call the same
-// service functions as the command's socket, so a page and its rounds behave the same way.
+/// <reference lib="esnext.disposable" />
+// A nitpick server run inside another program, with no daemon and no agent socket. The host
+// publishes pages to it and waits for the feedback on them. The page routes call the same service
+// functions as the command's socket, so a page and its feedback behave the same way.
 import { mkdir } from "node:fs/promises";
 import { publicUrlOf, type Settings } from "./config.js";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import { hostNameOf } from "./security.js";
 import { startServer } from "./server.js";
 import {
-  ackRounds,
+  ackFeedback,
+  feedbackOf,
   publishSource,
   requireSession,
-  unread,
   whenUnread,
+  type FeedbackSnapshot,
   type Published,
-  type Unread,
 } from "./service.js";
 
-export type { Published, Unread } from "./service.js";
-
-// After close() the page server keeps answering this long, so a page can still see what was
-// confirmed just before the close. The page's own refresh runs about every ten seconds.
+// After close() the page server keeps answering this long, so a reviewer still sees the last
+// confirmations. The page's own refresh runs about every ten seconds.
 const DRAIN_MS = 1500;
+
+// The HTML of a page: a string, or a function that gives it. A function is called again each time
+// a reviewer loads the page, and a changed result becomes a new version under the same link.
+export type PageContent = string | (() => string | Promise<string>);
 
 export interface NitpickOptions {
   // The folder for this server's files. One server at a time may use it.
@@ -38,28 +41,60 @@ export interface NitpickOptions {
   publicUrl?: string;
   // The largest page that publish accepts. Default: 5 MiB.
   maxPageBytes?: number;
-  // Gives the current HTML of a page, by its source. It is called when the latest version is
-  // loaded. Changed HTML becomes a new version; unchanged HTML adds none. A throw, or no answer
-  // within 5 seconds, shows the reviewer an error page. The message is shown to the reviewer.
-  render?: (source: string) => string | Promise<string>;
 }
 
-export interface NitpickServer {
+// One round of feedback, as the host sees it. Its comments are in Feedback.text.
+export interface FeedbackRound {
+  readonly id: string;
+  readonly n: number; // the number of the round on this page, counted from 1
+  readonly revision: number; // the page version the reviewer was looking at
+  readonly at: string; // when the round was sent, as an ISO time
+  readonly report?: { readonly text: string; readonly data?: unknown };
+}
+
+export interface Feedback {
+  readonly rounds: readonly FeedbackRound[]; // every round not yet confirmed, oldest first
+  readonly text: string; // the same rounds as text: comments, answers and reports
+  // Confirms the rounds in this feedback. Rounds that arrive later stay unconfirmed. Confirming
+  // again changes nothing.
+  ack(): Promise<void>;
+}
+
+export interface Page {
+  readonly id: string;
+  readonly url: string; // the link the reviewer opens
+  readonly title: string;
+  readonly revision: number; // the newest version
+  readonly warnings: readonly string[];
+  // Resolves at once with the unconfirmed feedback, or when a Send arrives. Rejects when the signal
+  // aborts, or when the server closes. Other waits are not affected by an abort.
+  waitForFeedback(options?: { signal?: AbortSignal }): Promise<Feedback>;
+}
+
+export interface NitpickServer extends AsyncDisposable {
   readonly origin: string; // the address that links are built from, with no path
-  // Publishes the page of a source. The first call makes its session; later calls add a version
-  // under the same link when the HTML changed.
-  publish(source: string, html: string): Promise<Published>;
-  // Resolves once a round is unread, at once if one is. Rejects when the signal aborts or close runs.
-  wait(id: string, options?: { signal?: AbortSignal }): Promise<{ unread: number }>;
-  // Every unread round, as text. Reading does not confirm them. `remaining` is always 0 here.
-  read(id: string): Promise<Unread>;
-  // Confirms the rounds up to `through`. Confirming what is already confirmed does nothing.
-  ack(id: string, through: number): Promise<void>;
-  close(): Promise<void>; // ends the waits, keeps answering pages briefly, then stops
+  // Publishes the page under a key, such as a survey's name. The first call makes its page; later
+  // calls keep the page and its feedback, add a version when the HTML changed, and replace the
+  // content that renders it. A string content removes the render function.
+  publish(key: string, content: PageContent): Promise<Page>;
+  // Rejects the calls still waiting, and refuses new calls. Accepted writes finish first, and the
+  // folder is released last. Calls after this one share its promise.
+  close(): Promise<void>;
 }
 
 export async function startNitpick(options: NitpickOptions): Promise<NitpickServer> {
   await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
+  // The render function of each page, with a generation that changes on every publish. A render
+  // that finishes after a newer publish has replaced its function is dropped.
+  const renderers = new Map<string, { generation: number; html: () => string | Promise<string> }>();
+  let generation = 0;
+  const renderFor = async (id: string): Promise<string | undefined> => {
+    const current = renderers.get(id);
+    if (current === undefined) return undefined;
+    const html = await current.html();
+    return renderers.get(id)?.generation === current.generation ? html : undefined;
+  };
+
   const server = await startServer(
     {
       stateDir: options.stateDir,
@@ -72,7 +107,7 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
       host: options.host,
       allowedHosts: (options.allowedHosts ?? []).map(hostNameOf),
       maxPageBytes: options.maxPageBytes ?? MAX_PAGE_BYTES,
-      render: options.render,
+      render: renderFor,
       socket: false,
     },
   );
@@ -85,53 +120,61 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
     if (closed) throw new Error("the nitpick server is closed");
   };
 
-  return {
-    origin: server.origin,
-    publish: async (source, html) => {
+  // Copies of the feedback, so the host cannot change what the server holds.
+  const feedbackFrom = (id: string, snapshot: FeedbackSnapshot): Feedback => ({
+    rounds: structuredClone(snapshot.rounds).map((round) => ({
+      id: round.id,
+      n: round.n,
+      revision: round.revision,
+      at: round.at,
+      ...(round.report === undefined ? {} : { report: round.report }),
+    })),
+    text: snapshot.text,
+    ack: async () => {
       open();
-      if (source === "") throw new Error("the source must be a name for the page, not empty");
-      return publishSource(ctx, source, html);
+      await ackFeedback(ctx, id, snapshot.lastRound);
     },
-    wait(id, { signal } = {}) {
-      return new Promise((resolve, reject) => {
-        open();
-        requireSession(ctx, id);
-        if (signal?.aborted) return reject(new Error("the wait was cancelled"));
-        let stop = () => {};
-        let settled = false;
-        const finish = (then: () => void) => {
-          if (settled) return;
-          settled = true;
-          waits.delete(cancel);
-          signal?.removeEventListener("abort", onAbort);
-          then();
-        };
-        const cancel = (error: Error) =>
-          finish(() => {
-            stop();
-            reject(error);
-          });
-        const onAbort = () => cancel(new Error("the wait was cancelled"));
-        waits.add(cancel);
-        signal?.addEventListener("abort", onAbort, { once: true });
-        stop = whenUnread(ctx, id, (count) => finish(() => resolve({ unread: count })));
-      });
-    },
-    read: async (id) => {
+  });
+
+  const waitForFeedback = (id: string, signal?: AbortSignal): Promise<Feedback> =>
+    new Promise((resolve, reject) => {
       open();
-      return unread(ctx, id, { all: true, commands: false });
-    },
-    ack: async (id, through) => {
-      open();
-      const { session } = requireSession(ctx, id);
-      if (through <= session.ackedThrough) return;
-      await ackRounds(ctx, id, through);
-    },
-    close() {
-      closing ??= shutDown();
-      return closing;
-    },
-  };
+      requireSession(ctx, id);
+      if (signal?.aborted) return reject(new Error("the wait was cancelled"));
+      let stop = () => {};
+      let settled = false;
+      const finish = (then: () => void) => {
+        if (settled) return;
+        settled = true;
+        waits.delete(cancel);
+        signal?.removeEventListener("abort", onAbort);
+        then();
+      };
+      const cancel = (error: Error) =>
+        finish(() => {
+          stop();
+          reject(error);
+        });
+      const onAbort = () => cancel(new Error("the wait was cancelled"));
+      waits.add(cancel);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      stop = whenUnread(ctx, id, () =>
+        finish(() => {
+          const snapshot = feedbackOf(ctx, id);
+          if (snapshot === undefined) reject(new Error("the feedback is no longer there"));
+          else resolve(feedbackFrom(id, snapshot));
+        }),
+      );
+    });
+
+  const pageFrom = (published: Published): Page => ({
+    id: published.id,
+    url: published.url,
+    title: published.title,
+    revision: published.revision,
+    warnings: [...published.warnings],
+    waitForFeedback: (options) => waitForFeedback(published.id, options?.signal),
+  });
 
   // Starts at once: from here no call is accepted and no page can write. Only reads still answer,
   // for the drain. Then the stores already running finish, and no render can store one afterwards,
@@ -144,6 +187,29 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
     await ctx.locks.settled();
     await server.close();
   }
+
+  const nitpick: NitpickServer = {
+    origin: server.origin,
+    async publish(key, content) {
+      open();
+      if (key === "") throw new Error("the page key must not be empty");
+      const html = typeof content === "string" ? content : await content();
+      if (typeof html !== "string") throw new Error("the page content must be a string");
+      open(); // the host's own render may have taken a while, and the server may have closed
+      const published = await publishSource(ctx, key, html);
+      // Only a stored page replaces the function that renders it. A string removes it.
+      generation += 1;
+      if (typeof content === "string") renderers.delete(published.id);
+      else renderers.set(published.id, { generation, html: content });
+      return pageFrom(published);
+    },
+    close() {
+      closing ??= shutDown();
+      return closing;
+    },
+    [Symbol.asyncDispose]: () => nitpick.close(),
+  };
+  return nitpick;
 }
 
 function portSettings(

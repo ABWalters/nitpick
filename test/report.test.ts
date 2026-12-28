@@ -5,9 +5,9 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Page as BrowserPage } from "playwright-core";
 import type { Nitpick as Browsing, SendResult } from "../browser/types.js";
-import { startNitpick, type NitpickServer } from "../node/embed.js";
+import { startNitpick, type NitpickServer, type Page } from "../node/embed.js";
 
 const SURVEY = `<!doctype html><html data-nitpick-ui="none"><head><title>Survey</title></head>
 <body><h1>Survey</h1>
@@ -17,14 +17,13 @@ const SURVEY = `<!doctype html><html data-nitpick-ui="none"><head><title>Survey<
 describe("a page's own UI", () => {
   let browser: Browser;
   let server: NitpickServer;
-  let page: Page;
-  let id: string;
+  let published: Page;
+  let page: BrowserPage;
 
   before(async () => {
     const dir = await mkdtemp(join(tmpdir(), "nitpick-report-"));
     server = await startNitpick({ stateDir: join(dir, "state") });
-    const published = await server.publish("survey", SURVEY);
-    id = published.id;
+    published = await server.publish("survey", SURVEY);
     browser = await chromium.launch({ executablePath: process.env.NITPICK_CHROMIUM || undefined });
     page = await browser.newPage();
     await page.goto(published.url);
@@ -50,12 +49,13 @@ describe("a page's own UI", () => {
 
     const sent = await send({ report: { text: "Picked B", data: { choice: "B" } } });
     assert.deepEqual(sent, { ok: true, round: 1, agentWaiting: false });
-    assert.match((await server.read(id)).text, /Report \(round 1\): Picked B/);
+    assert.match((await published.waitForFeedback()).text, /Report \(round 1\): Picked B/);
   });
 
   test("the page shows that an agent is waiting, and a Send ends the wait", async () => {
-    await server.ack(id, 1);
-    const waiting = server.wait(id);
+    // Confirm what is pending, so the next wait really waits.
+    await (await published.waitForFeedback()).ack();
+    const waiting = published.waitForFeedback();
 
     // A focus event makes the page check the server now, instead of on its next timer.
     const seen = await page.evaluate(
@@ -79,6 +79,6 @@ describe("a page's own UI", () => {
       round: 2,
       agentWaiting: true,
     });
-    assert.equal((await waiting).unread, 1);
+    assert.equal((await waiting).rounds.length, 1);
   });
 });

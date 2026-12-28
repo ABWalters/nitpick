@@ -337,27 +337,47 @@ document.addEventListener("nitpick-reveal", (event) => showSlideAround(event.tar
   provides. The page itself loads `/nitpick.js` as shown under [Browser API](#browser-api).
 
 - `server`: a nitpick server inside your own program, with no `nitpick` command, no agent socket
-  and no shared daemon. Give each run of your app its own `stateDir`, which holds one server at a
-  time. It returns a `NitpickServer`.
+  and no shared daemon. Give each run of your app its own `stateDir`; one server at a time may use
+  it. Its pages and feedback are kept in that folder.
 
 ```js
 import { startNitpick } from "@abwalters/nitpick/server";
 
-const nitpick = await startNitpick({
-  stateDir: "/var/lib/my-app/nitpick/run-42",
-  render: (source) => buildPage(source), // asked again on each reload of the latest version
-});
-const page = await nitpick.publish("survey", html); // page.url is the link for the reviewer
-const { unread } = await nitpick.wait(page.id); // resolves once a Send is in, all its rounds at once
-const { text, lastRound } = await nitpick.read(page.id); // every unread round, as text, and the last number
-await nitpick.ack(page.id, lastRound); // confirms every round up to it
-await nitpick.close();
+const nitpick = await startNitpick({ stateDir: "/var/lib/my-app/nitpick/run-42" });
+const page = await nitpick.publish("survey", () => buildSurvey()); // a string, or a function
+console.log("Review at", page.url);
+
+const feedback = await page.waitForFeedback(); // every unconfirmed round, oldest first
+console.log(feedback.text); // the comments, answers and reports, as text
+await feedback.ack(); // confirms those rounds; rounds that arrive later stay unconfirmed
+await nitpick.close(); // or: await using nitpick = await startNitpick(...)
 ```
 
-`wait` rejects when its signal aborts or when `close()` runs. `read` returns every unread round, so
-it has no `remaining` to loop on. `ack` through a round that is already confirmed does nothing. After
-`close()`, every call rejects. `close()` keeps answering pages for about 1.5 seconds, so a reviewer
-still sees the last confirmations.
+`publish(key, content)` makes the page the first time it sees a key, and returns a `Page` with `id`,
+`url`, `title`, `revision` and `warnings`. Later calls keep the page and its feedback. A changed HTML
+becomes a new version under the same link, and the same HTML adds none. A function is called on each
+reload of the latest version, with the same rules. If it throws, or does not answer within 5
+seconds, the reviewer sees an error page with the error's message, and no version is stored, so keep
+secrets out of those messages. The new function replaces the old one only after `publish` succeeds. A
+string removes the function. A restart keeps the pages and their feedback, but not the functions:
+publish again to make reloads rebuild the page.
+
+`page.waitForFeedback({ signal })` resolves at once if feedback is unconfirmed, or when a Send
+arrives. Each call gets all unconfirmed rounds, so two waits can get the same rounds until one is
+acked. A signal that aborts ends only its own wait. Feedback is a copy: changing it changes nothing
+on the server. `feedback.ack()` confirms the rounds in that feedback. It never goes back, and calling
+it again, or at the same time, changes nothing. A Send is shown only once its last request has
+arrived, so the rounds of one Send are never read as a part.
+
+`close()` rejects the waits still open and refuses new calls. Writes already accepted finish first,
+and then the folder is released. Later calls to `close()`, and `await using`, share the same promise.
+`close()` keeps answering pages for about 1.5 seconds, so a reviewer still sees the last
+confirmations.
+
+Limits: at most 1000 unconfirmed rounds and 16 MiB of them for one page, counting the rounds of
+Sends still arriving. A Send that would pass this is refused whole with a 413 error. Nothing is cut
+short. A Send whose last request does not come within an hour is dropped, and the page must send it
+again.
 
 | Option         | Default            | Meaning                                                                                                                                                     |
 | -------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -367,13 +387,6 @@ still sees the last confirmations.
 | `allowedHosts` | none               | Host names that requests may carry, besides the loopback names and the link's host. A port given with a name is ignored.                                    |
 | `publicUrl`    | the listen address | Address that links use. Your own proxy must serve it. A wildcard host (`0.0.0.0`, `::`) gives loopback links.                                               |
 | `maxPageBytes` | 5 MiB              | Largest page that `publish` accepts.                                                                                                                        |
-| `render`       | none               | Gives the current HTML of a source. See below.                                                                                                              |
-
-`publish(source, html)` makes a session the first time it sees a source. After that, changed HTML
-becomes a new version under the same link, and unchanged HTML adds none. When the reviewer loads the
-latest version, `render(source)` is called first, with the same rules. If it throws, or does not answer
-within 5 seconds, the reviewer sees an error page with the error's message, and no version is stored.
-Keep secrets out of those messages.
 
 - `anchors`: capture and resolve an element (`captureElement`, `resolveElement`), list the parts
   a pick can name in document order for keyboard picking (`listTargets`, narrowed by an optional `candidates` selector), a selected text quote

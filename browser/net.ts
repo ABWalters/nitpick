@@ -76,13 +76,14 @@ export function batchesOf(rounds: SendRound[]): SendRound[][] {
 export async function postSend(
   ends: Endpoints,
   rounds: SendRound[],
+  send: string,
   last: boolean,
 ): Promise<SendOutcome> {
   try {
     const res = await fetch(new URL("send", ends.api), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rounds, last }),
+      body: JSON.stringify({ send, rounds, last }),
       cache: "no-store",
     });
     const reply = (await res.json().catch(() => ({}))) as {

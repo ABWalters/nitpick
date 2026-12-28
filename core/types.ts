@@ -9,6 +9,9 @@ export interface Session {
   title: string;
   revisions: Revision[];
   log: (Round | Reply)[];
+  // The requests of Sends whose last request has not arrived yet. Their rounds are not in the log, so
+  // no agent can read or confirm them until the Send is complete. Kept across restarts.
+  staged?: StagedSend[];
   ackedThrough: number; // number of the last round the agent confirmed; 0 means none
   closedAt?: string;
 }
@@ -107,3 +110,10 @@ export type Anchor =
       touches: { ref: Ref; box: Box }[]; // elements under the ink; boxes are element-relative
       picture: { file: string; source: "page" | "sketch" }; // file name of the saved PNG
     };
+
+// One Send, as far as it has arrived: its rounds wait here until its last request is in.
+export interface StagedSend {
+  send: string; // the id the page gave the Send, the same on every request of it
+  at: string; // when its first request arrived
+  rounds: Omit<Round, "n">[];
+}

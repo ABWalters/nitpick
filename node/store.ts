@@ -81,7 +81,7 @@ export class Store {
       },
       source,
     };
-    await this.#write(stored);
+    await this.#write(stored, stored.session);
     this.#index(stored);
     return stored;
   }
@@ -98,15 +98,11 @@ export class Store {
   }
 
   // Makes `next` the session in memory, then saves it. If the save fails, the old session is back.
+  // Persists the next state, and only then makes it the one readers see. A failed write leaves the
+  // previous state in place, so nothing is shown that is not on disk.
   async commit(stored: Stored, next: Session): Promise<void> {
-    const previous = stored.session;
+    await this.#write(stored, next);
     stored.session = next;
-    try {
-      await this.#write(stored);
-    } catch (err) {
-      if (stored.session === next) stored.session = previous;
-      throw err;
-    }
   }
 
   async revisionHtml(stored: Stored, n: number): Promise<string> {
@@ -166,16 +162,12 @@ export class Store {
   }
 
   // Saves go in order per session, and each one writes the newest state.
-  #write(stored: Stored): Promise<void> {
-    const id = stored.session.id;
+  #write(stored: Stored, session: Session): Promise<void> {
+    const id = session.id;
     const job = (this.#writes.get(id) ?? Promise.resolve()).then(() =>
       writeAtomic(
         join(this.#dir(id), SESSION_FILE),
-        JSON.stringify(
-          { pageToken: stored.pageToken, session: stored.session, source: stored.source },
-          null,
-          2,
-        ),
+        JSON.stringify({ pageToken: stored.pageToken, session, source: stored.source }, null, 2),
       ),
     );
     this.#writes.set(

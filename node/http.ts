@@ -115,8 +115,8 @@ async function handle(
   if (sendMatch && method === "POST") {
     ctx.idle.touch(); // a Send
     const at = new Date().toISOString();
-    const { entries, last } = parseSend(parseJson(await readBody(req, MAX_SEND_BODY_BYTES)), at);
-    const sent = await sendRounds(ctx, sendMatch[1] ?? "", entries, last);
+    const body = parseSend(parseJson(await readBody(req, MAX_SEND_BODY_BYTES)), at);
+    const sent = await sendRounds(ctx, sendMatch[1] ?? "", body.send, body.entries, body.last);
     const fresh = sent.rounds.some((round) => !round.duplicate);
     return json(res, fresh ? 201 : 200, {
       ok: true,
@@ -129,7 +129,7 @@ async function handle(
     ctx.idle.touch(); // a Send
     const at = new Date().toISOString();
     const entry = parseRound(parseJson(await readBody(req, MAX_ROUND_BODY_BYTES)), at);
-    const [sent] = (await sendRounds(ctx, rounds[1] ?? "", [entry], true)).rounds;
+    const [sent] = (await sendRounds(ctx, rounds[1] ?? "", entry.id, [entry], true)).rounds;
     return json(res, sent?.duplicate ? 200 : 201, {
       ok: true,
       round: sent?.round,

@@ -28,6 +28,7 @@ export interface Local {
   sent: Record<string, string>; // per question: the answer key the server last received
   outbox: Outbox[]; // rounds taken from the drafts and not yet confirmed, oldest first
   report?: Report; // the report the next Send carries; it replaces an earlier one not sent yet
+  sendId?: string; // names the Send the outbox belongs to, on every request; kept until it is confirmed
 }
 
 export function storageKey(session: string): string {
@@ -46,6 +47,7 @@ export function loadLocal(key: string): Local {
       sent: value.sent ?? {},
       outbox: Array.isArray(value.outbox) ? value.outbox : [],
       ...(value.report === undefined ? {} : { report: value.report }),
+      ...(typeof value.sendId === "string" ? { sendId: value.sendId } : {}),
     };
   } catch {
     return empty;
