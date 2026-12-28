@@ -1,6 +1,6 @@
 {
   "name": "@abwalters/nitpick",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "Send feedback on a published HTML page back to the coding agent that made it.",
   "license": "MIT",
   "repository": {
@@ -13,6 +13,7 @@
   "files": [
     "dist/anchors",
     "dist/browser/nitpick.js",
+    "dist/browser/types.d.ts",
     "dist/core",
     "dist/node",
     "skills",
@@ -29,6 +30,13 @@
       "types": "./dist/anchors/index.d.ts",
       "default": "./dist/anchors/index.js"
     },
+    "./server": {
+      "types": "./dist/node/embed.d.ts",
+      "default": "./dist/node/embed.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/types.d.ts"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -36,7 +44,7 @@
     "registry": "https://npm.pkg.github.com"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && vite build && node scripts/third-party.mjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/disposable-lib.mjs && vite build && node scripts/third-party.mjs",
     "notices": "node scripts/third-party.mjs --write",
     "prepack": "pnpm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.core.json && tsc -p examples/notes/tsconfig.json",

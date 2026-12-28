@@ -28,10 +28,14 @@ export function assetPath(input: string): string | null {
   return parts.join("/");
 }
 
+// The text inside script and style elements is code or CSS, so it is not read for links. The tags
+// themselves stay, because a script's src is a link.
+const RAW_TEXT = /(<(script|style)\b[^>]*>)[\s\S]*?(<\/\2\s*>)/gi;
+
 // Every value of a src or href attribute in the page.
 export function linkValues(html: string): string[] {
   const values: string[] = [];
-  for (const tag of html.matchAll(/<[a-zA-Z][^>]*>/g)) {
+  for (const tag of html.replace(RAW_TEXT, "$1$3").matchAll(/<[a-zA-Z][^>]*>/g)) {
     for (const attr of tag[0].matchAll(
       /\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi,
     )) {
@@ -44,10 +48,16 @@ export function linkValues(html: string): string[] {
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
 // Checks the page and the files it comes with. The server runs the same check before it stores.
-export function checkPage(html: string, files: AssetFile[]): PageCheck {
+export function checkPage(
+  html: string,
+  files: AssetFile[],
+  maxPageBytes: number = MAX_PAGE_BYTES,
+): PageCheck {
   const errors: string[] = [];
   const warnings: string[] = [];
-  if (Buffer.byteLength(html) > MAX_PAGE_BYTES) errors.push("the page is larger than 5 MiB");
+  if (Buffer.byteLength(html) > maxPageBytes) {
+    errors.push(`the page is larger than ${mebibytes(maxPageBytes)}`);
+  }
   if (files.length > MAX_ASSET_FILES) errors.push(`more than ${MAX_ASSET_FILES} extra files`);
   const total = files.reduce((sum, file) => sum + file.data.length, 0);
   if (total > MAX_ASSET_BYTES) errors.push("the extra files are larger than 20 MiB in total");
@@ -74,6 +84,11 @@ export function checkPage(html: string, files: AssetFile[]): PageCheck {
     );
   }
   return { errors, warnings };
+}
+
+export function mebibytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${bytes} bytes`;
+  return `${Number((bytes / (1024 * 1024)).toFixed(2))} MiB`;
 }
 
 // The folder-relative file a link points to. Null for links that are not local files.

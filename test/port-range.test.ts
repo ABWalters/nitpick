@@ -55,17 +55,17 @@ test("a range takes its first free port, so a busy first port is skipped", async
 test("a range with no free port is refused, and the message names the range and auto", async () => {
   const box = await sandbox();
   const base = await freePort();
-  const first = await occupy(base);
-  const second = await occupy(base + 1);
+  const busy: Server[] = [];
   try {
+    busy.push(await occupy(base));
+    busy.push(await occupy(base + 1));
     const refused = await cli(["open", box.htmlFile, "--port", `${base}-${base + 1}`], box.env);
     assert.equal(refused.code, 1);
     assert.match(refused.stderr, new RegExp(`no free port from ${base} to ${base + 1}`));
     assert.match(refused.stderr, /--port auto/);
     assert.equal((await cli(["stop"], box.env)).code, 0);
   } finally {
-    await release(first);
-    await release(second);
+    for (const server of busy) await release(server);
   }
 });
 
@@ -147,11 +147,11 @@ test("a range whose first ports are busy adds no listener that stays, so no leak
   const box = await sandbox();
   const base = await freePort();
   const busy: Server[] = [];
-  for (let i = 0; i < 11; i++) busy.push(await occupy(base + i));
   const warnings: string[] = [];
   const onWarning = (warning: Error) => warnings.push(warning.name);
   process.on("warning", onWarning);
   try {
+    for (let i = 0; i < 11; i++) busy.push(await occupy(base + i));
     const server = await startServer({
       ...box.config,
       port: 0,

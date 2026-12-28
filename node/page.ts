@@ -48,3 +48,11 @@ function addViewport(html: string): string {
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
+
+// The page shown when the latest version cannot be rebuilt. It has no toolbar and is not stored.
+export function rebuildFailedPage(message: string): string {
+  const text = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Page not rebuilt</title></head>
+<body><h1>This page could not be rebuilt</h1><p>${text}</p>
+<p>Reload the page to try again.</p></body></html>`;
+}

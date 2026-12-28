@@ -181,7 +181,8 @@ fb.comment({ kind: "change", anchor, body: "Make this heading shorter" });
 fb.answer("density", ["compact"]); // a question, by its name
 fb.reply(threadId, "Done");
 fb.resolve(threadId);
-const result = await fb.send(); // { ok: true, round } or { ok: false, error }
+const result = await fb.send(); // { ok: true, round, agentWaiting } or { ok: false, error }
+await fb.send({ report: { text: "Picked B", data: { choice: "B" } } }); // a report alone is a Send
 await fb.copy(); // unsent comments, or else the last round
 const known = fb.fromElement(element); // an anchor for a part you already have
 fb.locate(anchor); // { status: "available", target, match?, hidden? } or "missing" / "ambiguous" / "unsupported"
@@ -192,6 +193,21 @@ fb.subscribe(() => render(fb.getSnapshot()));
 
 `getSnapshot()` returns the page's threads (with `anchorState`), unsent drafts, questions, the
 send state, the round state and the open drawing. It is the shape `useSyncExternalStore` expects.
+
+`rounds.sent` counts the rounds the server has. `rounds.read` counts the rounds the agent confirmed
+with `nitpick ack`. The page then says "Agent confirmed it". That means the agent took the rounds in
+and said so. It does not prove the agent read or acted on them. `agentWaiting` is true while an agent is blocked
+in `nitpick wait` on this session. When it is false, a Send is still saved, and the agent reads it
+at its next check.
+
+`send({ report })` keeps a `text` and optional JSON `data` with the round. The report may be the only
+thing sent. nitpick stores it, prints it in `nitpick read` and never reads the data. A report is
+limited to 256 KiB as JSON, and a larger one is refused. One report waits at a time: a new one
+replaces a report not sent yet. A Send made while another is in flight is queued after it, so no
+report is dropped. The toolbar's own Send button carries no report; only `send({ report })` does.
+
+`send()` result `agentWaiting` is true when an agent was blocked in `nitpick wait` when the Send
+arrived, so that agent has the round now.
 
 `fb.draw()` starts a drawing on the page. The reviewer draws with a mouse, pen or finger. The
 result is a drawing anchor, which goes into `comment` like any other anchor:
@@ -268,8 +284,9 @@ three "Review" buttons under different headings. Headings that contain the targe
 
 ## Library
 
-Two entry points let another page or extension reuse parts of nitpick without the server or a
-session. Both are plain ES modules with `.d.ts` types.
+The entry points let another page, extension or program reuse parts of nitpick. `core`, `anchors`
+and `browser` need no server. `server` runs one inside your program. All are ES modules with `.d.ts`
+types.
 
 ```js
 import { formatComments, MAX_BODY_CHARS } from "@abwalters/nitpick/core";
@@ -315,6 +332,62 @@ headings) can still be reported as `"moved"`.
 document.addEventListener("nitpick-reveal", (event) => showSlideAround(event.target));
 ```
 
+- `browser`: types only, for a page's own code: `import type { Nitpick, Snapshot, Report } from
+  "@abwalters/nitpick/browser"`. It also declares `connect()`, the function that `/nitpick.js`
+  provides. The page itself loads `/nitpick.js` as shown under [Browser API](#browser-api).
+
+- `server`: a nitpick server inside your own program, with no `nitpick` command, no agent socket
+  and no shared daemon. Give each run of your app its own `stateDir`; one server at a time may use
+  it. Its pages and feedback are kept in that folder.
+
+```js
+import { startNitpick } from "@abwalters/nitpick/server";
+
+const nitpick = await startNitpick({ stateDir: "/var/lib/my-app/nitpick/run-42" });
+const page = await nitpick.publish("survey", () => buildSurvey()); // a string, or a function
+console.log("Review at", page.url);
+
+const feedback = await page.waitForFeedback(); // every unconfirmed round, oldest first
+console.log(feedback.text); // the comments, answers and reports, as text
+await feedback.ack(); // confirms those rounds; rounds that arrive later stay unconfirmed
+await nitpick.close(); // or: await using nitpick = await startNitpick(...)
+```
+
+`publish(key, content)` makes the page the first time it sees a key, and returns a `Page` with `id`,
+`url`, `title`, `revision` and `warnings`. Later calls keep the page and its feedback. A changed HTML
+becomes a new version under the same link, and the same HTML adds none. A function is called on each
+reload of the latest version, with the same rules. If it throws, or does not answer within 5
+seconds, the reviewer sees an error page with the error's message, and no version is stored, so keep
+secrets out of those messages. The new function replaces the old one only after `publish` succeeds. A
+string removes the function. A restart keeps the pages and their feedback, but not the functions:
+publish again to make reloads rebuild the page.
+
+`page.waitForFeedback({ signal })` resolves at once if feedback is unconfirmed, or when a Send
+arrives. Each call gets all unconfirmed rounds, so two waits can get the same rounds until one is
+acked. A signal that aborts ends only its own wait. Feedback is a copy: changing it changes nothing
+on the server. `feedback.ack()` confirms the rounds in that feedback. It never goes back, and calling
+it again, or at the same time, changes nothing. A Send is shown only once its last request has
+arrived, so the rounds of one Send are never read as a part.
+
+`close()` rejects the waits still open and refuses new calls. Writes already accepted finish first,
+and then the folder is released. Later calls to `close()`, and `await using`, share the same promise.
+`close()` keeps answering pages for about 1.5 seconds, so a reviewer still sees the last
+confirmations.
+
+Limits: at most 1000 unconfirmed rounds and 16 MiB of them for one page, counting the rounds of
+Sends still arriving. A Send that would pass this is refused whole with a 413 error. Nothing is cut
+short. A Send whose last request does not come within an hour is dropped, and the page must send it
+again.
+
+| Option         | Default            | Meaning                                                                                                                                                     |
+| -------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateDir`     | (required)         | Folder for this server's files.                                                                                                                             |
+| `port`         | `"auto"`           | A number, `{ from, to }` for the first free port of a range, or `"auto"`.                                                                                   |
+| `host`         | `127.0.0.1`        | Address to listen on. Any other address serves pages over plain HTTP, so the token in each link is the only protection. Use it only on a network you trust. |
+| `allowedHosts` | none               | Host names that requests may carry, besides the loopback names and the link's host. A port given with a name is ignored.                                    |
+| `publicUrl`    | the listen address | Address that links use. Your own proxy must serve it. A wildcard host (`0.0.0.0`, `::`) gives loopback links.                                               |
+| `maxPageBytes` | 5 MiB              | Largest page that `publish` accepts.                                                                                                                        |
+
 - `anchors`: capture and resolve an element (`captureElement`, `resolveElement`), list the parts
   a pick can name in document order for keyboard picking (`listTargets`, narrowed by an optional `candidates` selector), a selected text quote
   (`captureText`, `resolveText`) and the heading path above a node (`contextOf`).
@@ -333,8 +406,8 @@ Installing needs access to GitHub Packages. Point the scope at it in `.npmrc`:
 //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
 ```
 
-`pnpm run smoke` packs the package, installs the tarball in a throwaway project, typechecks both
-entry points and bundles them. It fails if the bundle contains server, zod or Solid code.
+`pnpm run smoke` packs the package, installs the tarball in a throwaway project, typechecks the entry
+points and bundles them. It fails if the bundle contains server, zod or Solid code.
 
 ### Release
 
@@ -381,7 +454,9 @@ the clipboard, which browsers allow only on HTTPS.
   server or Solid imports. This is the `@abwalters/nitpick/anchors` entry point, and the browser
   code uses it too.
 - `browser/`: the public API (`connect`), picking, the toolbar and the bundled module `/nitpick.js`.
+  `browser/types.ts` holds the public types, the only part of it that a package entry exports.
 - `node/`: the server, storage, the agent socket, input checks and the `nitpick` command.
+  `node/embed.ts` is the in-process server, `@abwalters/nitpick/server`.
 - `test/`: rules, and behaviour over HTTP and the command line.
 - `examples/`: an example page with its own UI.
 - `skills/nitpick/SKILL.md`: the loop for an agent.

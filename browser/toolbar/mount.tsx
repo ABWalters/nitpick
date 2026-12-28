@@ -1,5 +1,5 @@
 import { render } from "solid-js/web";
-import type { Nitpick } from "../connect.js";
+import type { Nitpick } from "../types.js";
 import { toolbarLayer } from "../host.js";
 import { Toolbar } from "./Toolbar.js";
 

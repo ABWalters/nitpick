@@ -16,6 +16,7 @@ import type { AssetFile } from "./publish.js";
 export interface Stored {
   pageToken: string; // unguessable; the only key that opens the page
   session: Session;
+  source?: string; // the key the host gave the page, when it publishes by source
 }
 
 const SESSION_FILE = "session.json";
@@ -25,6 +26,7 @@ export class Store {
   readonly #byId = new Map<string, Stored>();
   readonly #byToken = new Map<string, Stored>();
   readonly #writes = new Map<string, Promise<void>>();
+  readonly #changes = new Map<string, Promise<void>>(); // the queue of changes to each session
 
   private constructor(root: string) {
     this.#root = root;
@@ -53,7 +55,18 @@ export class Store {
     return [...this.#byId.values()];
   }
 
-  async create(title: string, html: string, files: AssetFile[], at: string): Promise<Stored> {
+  // The session published under a source, if there is one.
+  bySource(source: string): Stored | undefined {
+    return this.all().find((stored) => stored.source === source);
+  }
+
+  async create(
+    title: string,
+    html: string,
+    files: AssetFile[],
+    at: string,
+    source?: string,
+  ): Promise<Stored> {
     const id = this.#freshId();
     await mkdir(join(this.#dir(id), "revisions"), { recursive: true, mode: 0o700 });
     await this.#writeRevision(id, 1, html, files);
@@ -67,33 +80,46 @@ export class Store {
         log: [],
         ackedThrough: 0,
       },
+      source,
     };
-    await this.#write(stored);
+    await this.#write(stored, stored.session);
     this.#index(stored);
     return stored;
   }
 
-  // Stores the page as the next revision. Earlier revisions stay as they were.
+  // Stores the page as the next revision. Earlier revisions stay as they were. Call it under the
+  // session's lock, so the number it takes is still the next one when it is stored.
   async addRevision(stored: Stored, html: string, files: AssetFile[], at: string): Promise<number> {
     const n = (stored.session.revisions.at(-1)?.n ?? 0) + 1;
     await this.#writeRevision(stored.session.id, n, html, files);
-    await this.commit(stored, {
-      ...stored.session,
-      revisions: [...stored.session.revisions, { n, sha256: sha256(html), at }],
-    });
+    await this.update(stored, (current) => ({
+      ...current,
+      revisions: [...current.revisions, { n, sha256: sha256(html), at }],
+    }));
     return n;
   }
 
-  // Makes `next` the session in memory, then saves it. If the save fails, the old session is back.
-  async commit(stored: Stored, next: Session): Promise<void> {
-    const previous = stored.session;
-    stored.session = next;
-    try {
-      await this.#write(stored);
-    } catch (err) {
-      if (stored.session === next) stored.session = previous;
-      throw err;
-    }
+  // The one way to change a session. `change` gets the state as it is when its turn comes, and
+  // returns the next state. The store writes that before any reader sees it. Changes to one session
+  // run one at a time, each from the state the one before left, so none can overwrite another.
+  // `change` must be synchronous, and must return the state it was given when nothing changes.
+  update(stored: Stored, change: (current: Session) => Session): Promise<Session> {
+    const id = stored.session.id;
+    const job = (this.#changes.get(id) ?? Promise.resolve()).then(async () => {
+      const next = change(stored.session);
+      if (next === stored.session) return next;
+      await this.#write(stored, next);
+      stored.session = next;
+      return next;
+    });
+    this.#changes.set(
+      id,
+      job.then(
+        () => {},
+        () => {},
+      ),
+    );
+    return job;
   }
 
   async revisionHtml(stored: Stored, n: number): Promise<string> {
@@ -153,12 +179,12 @@ export class Store {
   }
 
   // Saves go in order per session, and each one writes the newest state.
-  #write(stored: Stored): Promise<void> {
-    const id = stored.session.id;
+  #write(stored: Stored, session: Session): Promise<void> {
+    const id = session.id;
     const job = (this.#writes.get(id) ?? Promise.resolve()).then(() =>
       writeAtomic(
         join(this.#dir(id), SESSION_FILE),
-        JSON.stringify({ pageToken: stored.pageToken, session: stored.session }, null, 2),
+        JSON.stringify({ pageToken: stored.pageToken, session, source: stored.source }, null, 2),
       ),
     );
     this.#writes.set(
@@ -231,6 +257,6 @@ async function writeAtomic(path: string, data: string | Buffer): Promise<void> {
   await rename(temp, path);
 }
 
-function sha256(text: string): string {
+export function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }

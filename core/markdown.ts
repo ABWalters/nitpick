@@ -2,7 +2,7 @@
 // Each thread shows its target, the conversation so far, the new comments and ready-made commands.
 import { describeAnchor, indent } from "./format.js";
 import { threadsOf, type Message, type Thread } from "./threads.js";
-import type { Round, Session } from "./types.js";
+import type { Report, Round, Session } from "./types.js";
 
 // Where a saved picture is, as the agent should open it. The server passes its own path function.
 export type PictureFile = (file: string) => string;
@@ -12,6 +12,7 @@ export function toMarkdown(
   session: Session,
   rounds: Round[],
   pictureFile: PictureFile = (file) => file,
+  commands = true, // whether each thread names the nitpick reply commands
 ): string {
   if (rounds.length === 0) return "No rounds.";
   const threads = new Map(threadsOf(session).map((t) => [t.id, t]));
@@ -25,11 +26,12 @@ export function toMarkdown(
   for (const [id, ids] of touched) {
     const thread = threads.get(id);
     if (!thread) continue;
-    lines.push("", ...threadSection(session.id, thread, ids, pictureFile));
+    lines.push("", ...threadSection(session.id, thread, ids, pictureFile, commands));
   }
 
   for (const round of rounds) {
     if (round.note) lines.push("", `Note (round ${round.n}): ${indent(round.note)}`);
+    if (round.report) lines.push("", ...reportLines(round.n, round.report));
     if (round.answers.length > 0) {
       lines.push("", `Answers (round ${round.n}):`);
       for (const answer of round.answers) {
@@ -40,6 +42,15 @@ export function toMarkdown(
     }
   }
   return lines.join("\n");
+}
+
+// The page's report as the page sent it. The data is printed as JSON and never interpreted.
+function reportLines(n: number, report: Report): string[] {
+  const lines = [`Report (round ${n}): ${indent(report.text)}`];
+  if (report.data !== undefined) {
+    lines.push(`Report data (round ${n}):`, `    ${indent(JSON.stringify(report.data, null, 2))}`);
+  }
+  return lines;
 }
 
 // Thread id mapped to the ids of the posts this set of rounds added, in order of first touch.
@@ -62,6 +73,7 @@ function threadSection(
   thread: Thread,
   postIds: Set<string>,
   pictureFile: PictureFile,
+  commands: boolean,
 ): string[] {
   const firstNew = Math.max(
     0,
@@ -85,6 +97,7 @@ function threadSection(
     lines.push("Earlier conversation:", ...earlier.map(messageLine));
   }
   lines.push("New:", ...fresh.map(messageLine));
+  if (!commands) return lines;
   lines.push(
     "Reply with:",
     `  nitpick reply ${sessionId} ${thread.id} --seen ${seen} "<your reply>"`,

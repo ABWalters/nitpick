@@ -1,7 +1,7 @@
 // Unsent work is kept in localStorage, one entry per session, so it survives a reload or a closed
 // tab on the same device, and every tab of the page shares it. Each item keeps the revision it was
 // written on. Nothing here is sent anywhere.
-import type { Answer, Post } from "../core/types.js";
+import type { Answer, Post, Report } from "../core/types.js";
 
 // A round taken from the drafts. A retry sends the same id, so the server stores it once.
 export interface Outbox {
@@ -9,6 +9,7 @@ export interface Outbox {
   revision: number;
   posts: Post[];
   answers: Answer[];
+  report?: Report; // what the page sent with this Send; kept until the round is confirmed
 }
 
 export interface Queued {
@@ -26,6 +27,8 @@ export interface Local {
   answers: Record<string, Saved>; // the current answer of each question, by name
   sent: Record<string, string>; // per question: the answer key the server last received
   outbox: Outbox[]; // rounds taken from the drafts and not yet confirmed, oldest first
+  report?: Report; // the report the next Send carries; it replaces an earlier one not sent yet
+  sendId?: string; // names the Send the outbox belongs to, on every request; kept until it is confirmed
 }
 
 export function storageKey(session: string): string {
@@ -43,6 +46,8 @@ export function loadLocal(key: string): Local {
       answers: value.answers ?? {},
       sent: value.sent ?? {},
       outbox: Array.isArray(value.outbox) ? value.outbox : [],
+      ...(value.report === undefined ? {} : { report: value.report }),
+      ...(typeof value.sendId === "string" ? { sendId: value.sendId } : {}),
     };
   } catch {
     return empty;
