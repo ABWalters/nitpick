@@ -2,7 +2,15 @@
 // The HTTP routes and the agent socket both call these functions.
 import { randomBytes } from "node:crypto";
 import { toMarkdown, type PictureFile } from "../core/markdown.js";
-import { ack, accept, latestRevision, pendingRounds, reply, rounds } from "../core/session.js";
+import {
+  ack,
+  accept,
+  latestRevision,
+  pendingRounds,
+  reply,
+  rounds,
+  type Replied,
+} from "../core/session.js";
 import type { RoundEntry } from "../core/session.js";
 import type { Round, Session } from "../core/types.js";
 import { ServiceError } from "./errors.js";
@@ -251,69 +259,90 @@ export async function sendRounds(
         }
       }
     }
-    // Staged Sends that were not completed in time are dropped. Their page sends them again.
-    const now = Date.now();
-    const before = stored.session.staged ?? [];
-    const others = before.filter((s) => s.send !== send && now - Date.parse(s.at) < STAGED_TTL_MS);
-    const mine = before.find((s) => s.send === send);
-    const earlier = mine?.rounds ?? [];
-    const committed: Session = { ...stored.session, staged: undefined };
-    const keepStaged = async (): Promise<void> => {
-      const staged = others.length > 0 ? others : undefined;
-      await ctx.store.commit(stored, { ...committed, staged });
-    };
-    // A refused Send is dropped whole: the rounds of its earlier requests go too.
-    const refuse = async (error: ServiceError): Promise<never> => {
-      if (mine !== undefined || others.length !== before.length) await keepStaged();
-      throw error;
-    };
-
-    // Replays this Send's earlier requests, then this one, so each round is checked in order.
-    let chained = committed;
-    const sent: Sent[] = [];
-    const fresh: RoundEntry[] = [];
-    for (const [index, entry] of [...earlier, ...entries].entries()) {
-      const result = accept(chained, entry);
-      if (!result.ok) return refuse(new ServiceError(400, result.error));
-      chained = result.value.session;
-      if (index < earlier.length) continue;
-      sent.push({ round: result.value.round.n, duplicate: result.value.duplicate });
-      if (!result.value.duplicate) fresh.push(entry);
-    }
-
-    // Bounds are checked at admission: a Send that would exceed them is refused, never cut short.
-    const held = [...pendingRounds(chained), ...others.flatMap((s) => s.rounds)];
-    const bytes = held.reduce((sum, round) => sum + Buffer.byteLength(JSON.stringify(round)), 0);
-    if (held.length > MAX_PENDING_ROUNDS || bytes > MAX_PENDING_BYTES) {
-      return refuse(
-        new ServiceError(
-          413,
-          "this page has too much feedback waiting for the agent; the agent must confirm some first",
-        ),
-      );
-    }
-
     const agentWaiting = ctx.hub.listening(id);
-    if (last) {
-      // The Send is complete: all its rounds join the log together, and it leaves the staged list.
-      if (mine !== undefined || fresh.length > 0 || others.length !== before.length) {
-        await ctx.store.commit(stored, {
-          ...chained,
-          staged: others.length > 0 ? others : undefined,
-        });
-      }
-      // Woken even when every round was a duplicate: an earlier request may have stored its rounds
-      // with its answer lost, and this retry is the one that completes the Send.
-      ctx.hub.notify(id);
-    } else if (fresh.length > 0 || others.length !== before.length) {
-      const rounds = [...earlier, ...fresh];
-      const group =
-        rounds.length > 0 ? [{ send, at: mine?.at ?? new Date().toISOString(), rounds }] : [];
-      // The numbers in this response are provisional: they are final only on the last request.
-      await ctx.store.commit(stored, { ...committed, staged: [...others, ...group] });
-    }
-    return { rounds: sent, agentWaiting };
+    const outcome: { plan?: SendPlan } = {};
+    await ctx.store.update(stored, (current) => {
+      outcome.plan = planSend(current, send, entries, last, Date.now());
+      return outcome.plan.next;
+    });
+    const plan = outcome.plan;
+    if (plan === undefined) throw new ServiceError(500, "the Send was not planned");
+    if (plan.refusal !== undefined) throw plan.refusal;
+    // Woken even when every round was a duplicate: an earlier request may have stored its rounds
+    // with its answer lost, and this retry is the one that completes the Send.
+    if (last) ctx.hub.notify(id);
+    return { rounds: plan.sent, agentWaiting };
   });
+}
+
+interface SendPlan {
+  next: Session; // the state to store; the same object as the current one when nothing changes
+  sent: Sent[]; // one per round of this request
+  fresh: RoundEntry[]; // this request's rounds that are new
+  refusal?: ServiceError; // set when the Send is refused; its staged rounds are then dropped
+}
+
+// Works out what one request of a Send does to the session as it is now. It is pure: the store
+// writes the result.
+function planSend(
+  current: Session,
+  send: string,
+  entries: RoundEntry[],
+  last: boolean,
+  now: number,
+): SendPlan {
+  const before = current.staged ?? [];
+  const others = before.filter((s) => s.send !== send && now - Date.parse(s.at) < STAGED_TTL_MS);
+  const mine = before.find((s) => s.send === send);
+  const earlier = mine?.rounds ?? [];
+  // The staged list changes when this Send is replaced or completed, or when another one expired.
+  const changed = others.length !== before.length;
+  const committed: Session = { ...current, staged: undefined };
+  const dropped = (refusal: ServiceError): SendPlan => ({
+    next: changed ? { ...committed, staged: others.length > 0 ? others : undefined } : current,
+    sent: [],
+    fresh: [],
+    refusal,
+  });
+
+  // Replays this Send's earlier requests, then this one, so each round is checked in order.
+  let chained = committed;
+  const sent: Sent[] = [];
+  const fresh: RoundEntry[] = [];
+  for (const [index, entry] of [...earlier, ...entries].entries()) {
+    const result = accept(chained, entry);
+    if (!result.ok) return dropped(new ServiceError(400, result.error));
+    chained = result.value.session;
+    if (index < earlier.length) continue;
+    sent.push({ round: result.value.round.n, duplicate: result.value.duplicate });
+    if (!result.value.duplicate) fresh.push(entry);
+  }
+
+  // Bounds are checked at admission: a Send that would exceed them is refused, never cut short.
+  const held = [...pendingRounds(chained), ...others.flatMap((s) => s.rounds)];
+  const bytes = held.reduce((sum, round) => sum + Buffer.byteLength(JSON.stringify(round)), 0);
+  if (held.length > MAX_PENDING_ROUNDS || bytes > MAX_PENDING_BYTES) {
+    return dropped(
+      new ServiceError(
+        413,
+        "this page has too much feedback waiting for the agent; the agent must confirm some first",
+      ),
+    );
+  }
+
+  if (last) {
+    const write = mine !== undefined || fresh.length > 0 || changed;
+    const staged = others.length > 0 ? others : undefined;
+    return { next: write ? { ...chained, staged } : current, sent, fresh };
+  }
+  if (fresh.length > 0 || changed) {
+    const rounds = [...earlier, ...fresh];
+    const group =
+      rounds.length > 0 ? [{ send, at: mine?.at ?? new Date(now).toISOString(), rounds }] : [];
+    // The numbers in this response are provisional: they are final only on the last request.
+    return { next: { ...committed, staged: [...others, ...group] }, sent, fresh };
+  }
+  return { next: current, sent, fresh };
 }
 
 // The unconfirmed rounds an agent may read now: committed ones only, oldest first, all of them.
@@ -339,10 +368,12 @@ export function feedbackOf(ctx: Context, id: string): FeedbackSnapshot | undefin
 export function ackFeedback(ctx: Context, id: string, through: number): Promise<void> {
   return ctx.locks.run(`session:${id}`, async () => {
     const stored = requireSession(ctx, id);
-    if (through <= stored.session.ackedThrough) return;
-    const result = ack(stored.session, through);
-    if (!result.ok) throw new ServiceError(400, result.error);
-    await ctx.store.commit(stored, result.value);
+    await ctx.store.update(stored, (current) => {
+      if (through <= current.ackedThrough) return current;
+      const result = ack(current, through);
+      if (!result.ok) throw new ServiceError(400, result.error);
+      return result.value;
+    });
   });
 }
 
@@ -366,14 +397,16 @@ export async function agentReply(
   input: AgentReply,
 ): Promise<AgentReplied> {
   const stored = requireSession(ctx, id);
-  const result = reply(stored.session, {
-    id: randomId(),
-    at: new Date().toISOString(),
-    ...input,
+  const outcome: { replied?: Replied } = {};
+  await ctx.store.update(stored, (current) => {
+    const result = reply(current, { id: randomId(), at: new Date().toISOString(), ...input });
+    if (!result.ok) throw new ServiceError(400, result.error);
+    outcome.replied = result.value;
+    return result.value.session;
   });
-  if (!result.ok) throw new ServiceError(400, result.error);
-  await ctx.store.commit(stored, result.value.session);
-  return { thread: input.thread, resolved: result.value.resolved, refusal: result.value.refusal };
+  const replied = outcome.replied;
+  if (replied === undefined) throw new ServiceError(500, "the reply was not stored");
+  return { thread: input.thread, resolved: replied.resolved, refusal: replied.refusal };
 }
 
 export interface Unread {
@@ -436,9 +469,11 @@ export function unreadCount(ctx: Context, id: string): number {
 export function ackRounds(ctx: Context, id: string, through: number): Promise<void> {
   return ctx.locks.run(`session:${id}`, async () => {
     const stored = requireSession(ctx, id);
-    const result = ack(stored.session, through);
-    if (!result.ok) throw new ServiceError(400, result.error);
-    await ctx.store.commit(stored, result.value);
+    await ctx.store.update(stored, (current) => {
+      const result = ack(current, through);
+      if (!result.ok) throw new ServiceError(400, result.error);
+      return result.value;
+    });
   });
 }
 

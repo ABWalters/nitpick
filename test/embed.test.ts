@@ -192,8 +192,9 @@ test("an abort ends only its own wait; a wait still open when the server closes 
     () => "resolved",
     (err: Error) => err.message,
   );
-  controller.abort();
-  await assert.rejects(aborted, /cancelled/);
+  const reason = new Error("the reviewer left");
+  controller.abort(reason);
+  await assert.rejects(aborted, (err: unknown) => err === reason);
 
   await nitpick.close();
   assert.match(await other, /closed/);

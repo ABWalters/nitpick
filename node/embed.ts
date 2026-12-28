@@ -64,7 +64,7 @@ export interface Page {
   readonly id: string;
   readonly url: string; // the link the reviewer opens
   readonly title: string;
-  readonly revision: number; // the newest version
+  readonly revision: number; // the version this publish stored or found; a later one does not change it
   readonly warnings: readonly string[];
   // Resolves at once with the unconfirmed feedback, or when a Send arrives. Rejects when the signal
   // aborts, or when the server closes. Other waits are not affected by an abort.
@@ -112,7 +112,7 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
     },
   );
   const ctx = server.context;
-  const waits = new Set<(error: Error) => void>();
+  const waits = new Set<(reason: unknown) => void>();
   let closed = false;
   let closing: Promise<void> | undefined;
 
@@ -140,7 +140,7 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
     new Promise((resolve, reject) => {
       open();
       requireSession(ctx, id);
-      if (signal?.aborted) return reject(new Error("the wait was cancelled"));
+      if (signal?.aborted) return reject(signal.reason);
       let stop = () => {};
       let settled = false;
       const finish = (then: () => void) => {
@@ -150,12 +150,13 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
         signal?.removeEventListener("abort", onAbort);
         then();
       };
-      const cancel = (error: Error) =>
+      const cancel = (reason: unknown) =>
         finish(() => {
           stop();
-          reject(error);
+          reject(reason);
         });
-      const onAbort = () => cancel(new Error("the wait was cancelled"));
+      // The wait rejects with the reason the signal was aborted with, and nothing else changes.
+      const onAbort = () => cancel(signal?.reason);
       waits.add(cancel);
       signal?.addEventListener("abort", onAbort, { once: true });
       stop = whenUnread(ctx, id, () =>

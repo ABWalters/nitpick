@@ -26,6 +26,7 @@ export class Store {
   readonly #byId = new Map<string, Stored>();
   readonly #byToken = new Map<string, Stored>();
   readonly #writes = new Map<string, Promise<void>>();
+  readonly #changes = new Map<string, Promise<void>>(); // the queue of changes to each session
 
   private constructor(root: string) {
     this.#root = root;
@@ -86,23 +87,39 @@ export class Store {
     return stored;
   }
 
-  // Stores the page as the next revision. Earlier revisions stay as they were.
+  // Stores the page as the next revision. Earlier revisions stay as they were. Call it under the
+  // session's lock, so the number it takes is still the next one when it is stored.
   async addRevision(stored: Stored, html: string, files: AssetFile[], at: string): Promise<number> {
     const n = (stored.session.revisions.at(-1)?.n ?? 0) + 1;
     await this.#writeRevision(stored.session.id, n, html, files);
-    await this.commit(stored, {
-      ...stored.session,
-      revisions: [...stored.session.revisions, { n, sha256: sha256(html), at }],
-    });
+    await this.update(stored, (current) => ({
+      ...current,
+      revisions: [...current.revisions, { n, sha256: sha256(html), at }],
+    }));
     return n;
   }
 
-  // Makes `next` the session in memory, then saves it. If the save fails, the old session is back.
-  // Persists the next state, and only then makes it the one readers see. A failed write leaves the
-  // previous state in place, so nothing is shown that is not on disk.
-  async commit(stored: Stored, next: Session): Promise<void> {
-    await this.#write(stored, next);
-    stored.session = next;
+  // The one way to change a session. `change` gets the state as it is when its turn comes, and
+  // returns the next state. The store writes that before any reader sees it. Changes to one session
+  // run one at a time, each from the state the one before left, so none can overwrite another.
+  // `change` must be synchronous, and must return the state it was given when nothing changes.
+  update(stored: Stored, change: (current: Session) => Session): Promise<Session> {
+    const id = stored.session.id;
+    const job = (this.#changes.get(id) ?? Promise.resolve()).then(async () => {
+      const next = change(stored.session);
+      if (next === stored.session) return next;
+      await this.#write(stored, next);
+      stored.session = next;
+      return next;
+    });
+    this.#changes.set(
+      id,
+      job.then(
+        () => {},
+        () => {},
+      ),
+    );
+    return job;
   }
 
   async revisionHtml(stored: Stored, n: number): Promise<string> {
