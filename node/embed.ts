@@ -65,6 +65,9 @@ export interface Page {
   readonly url: string; // the link the reviewer opens
   readonly title: string;
   readonly revision: number; // the version this publish stored or found; a later one does not change it
+  // Problems in the page's latest version, such as a link out of its folder or a file it names that
+  // was not published. A reload that stores a new version changes them. Read them after a publish
+  // or a reviewer's load, not as a permanent list.
   readonly warnings: readonly string[];
   // Resolves at once with the unconfirmed feedback, or when a Send arrives. Rejects when the signal
   // aborts, or when the server closes. Other waits are not affected by an abort.
@@ -95,6 +98,9 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
     return renderers.get(id)?.generation === current.generation ? html : undefined;
   };
 
+  // The warnings of each page's latest version. A link out of the folder is a warning here: the
+  // host publishes no files, and the server serves only the files it stores.
+  const warnings = new Map<string, readonly string[]>();
   const server = await startServer(
     {
       stateDir: options.stateDir,
@@ -108,6 +114,8 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
       allowedHosts: (options.allowedHosts ?? []).map(hostNameOf),
       maxPageBytes: options.maxPageBytes ?? MAX_PAGE_BYTES,
       render: renderFor,
+      outsideLinks: "warn",
+      onWarnings: (id, found) => warnings.set(id, found),
       socket: false,
     },
   );
@@ -173,7 +181,9 @@ export async function startNitpick(options: NitpickOptions): Promise<NitpickServ
     url: published.url,
     title: published.title,
     revision: published.revision,
-    warnings: [...published.warnings],
+    get warnings() {
+      return [...(warnings.get(published.id) ?? [])];
+    },
     waitForFeedback: (options) => waitForFeedback(published.id, options?.signal),
   });
 

@@ -47,11 +47,16 @@ export function linkValues(html: string): string[] {
 
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
+// What a link outside the page's folder does: the command refuses the publish; an in-process host
+// gets a warning, because it publishes no files that such a link could need.
+export type OutsideLinks = "refuse" | "warn";
+
 // Checks the page and the files it comes with. The server runs the same check before it stores.
 export function checkPage(
   html: string,
   files: AssetFile[],
   maxPageBytes: number = MAX_PAGE_BYTES,
+  outsideLinks: OutsideLinks = "refuse",
 ): PageCheck {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -69,14 +74,17 @@ export function checkPage(
   }
 
   const missing = new Set<string>();
+  const outside = new Set<string>();
   for (const value of linkValues(html)) {
     const target = localTarget(value);
     if (target === null) continue;
-    if (target === "outside") {
-      errors.push(`the page links to ${JSON.stringify(value)}, outside the page's folder`);
-      continue;
-    }
-    if (!published.has(target)) missing.add(target);
+    if (target === "outside") outside.add(value);
+    else if (!published.has(target)) missing.add(target);
+  }
+  for (const value of outside) {
+    const message = `the page links to ${JSON.stringify(value)}, outside the page's folder`;
+    if (outsideLinks === "refuse") errors.push(message);
+    else warnings.push(`${message}; the server does not serve it`);
   }
   for (const target of missing) {
     warnings.push(

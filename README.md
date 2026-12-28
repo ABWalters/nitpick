@@ -356,7 +356,13 @@ await nitpick.close(); // or: await using nitpick = await startNitpick(...)
 `publish(key, content)` makes the page the first time it sees a key, and returns a `Page` with `id`,
 `url`, `title`, `revision` and `warnings`. Later calls keep the page and its feedback. A changed HTML
 becomes a new version under the same link, and the same HTML adds none. A function is called on each
-reload of the latest version, with the same rules. If it throws, or does not answer within 5
+reload of the latest version, with the same rules.
+
+`warnings` lists what the latest version of the page needs: a link to a file that is not published,
+and a link that leaves the page's folder, such as `../notes.html` or `/root.html`. The in-process
+server does not refuse those links, because it publishes no files. It serves only what it stores, so
+a link out of the folder is a dead link, and nothing outside is read. Check `warnings` after a
+publish, and after a reviewer's reload: a reload that stores a new version changes it. If it throws, or does not answer within 5
 seconds, the reviewer sees an error page with the error's message, and no version is stored, so keep
 secrets out of those messages. The new function replaces the old one only after `publish` succeeds. A
 string removes the function. A restart keeps the pages and their feedback, but not the functions:
