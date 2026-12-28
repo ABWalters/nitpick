@@ -145,9 +145,13 @@ export function versionIfChanged(
     const stored = requireSession(ctx, id);
     if (latestRevision(stored.session) !== basis) return { stored: false };
     const { warnings } = preparePage(ctx, html, []);
-    ctx.onWarnings?.(id, warnings);
-    if (sha256Of(stored) === sha256(html)) return { stored: false };
+    if (sha256Of(stored) === sha256(html)) {
+      ctx.onWarnings?.(id, warnings);
+      return { stored: false };
+    }
+    // Only a stored revision may change the warnings: a failed write leaves the old ones in place.
     await ctx.store.addRevision(stored, html, [], new Date().toISOString());
+    ctx.onWarnings?.(id, warnings);
     return { stored: true };
   });
 }
